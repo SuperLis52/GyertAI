@@ -4,6 +4,7 @@ import asyncio
 from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, Request
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 from ai_core import (
     ask_gyert,
     image_url,
@@ -1137,10 +1138,18 @@ async def api_esp32(file: UploadFile = File(...)):
     temp_in = os.path.join("temp_audio", f"esp_{uuid.uuid4()}.wav")
     audio_out = os.path.join("temp_audio", f"esp_out_{uuid.uuid4()}.mp3")
     try:
-        with open(temp_in, "wb") as f: f.write(await file.read())
-        reply = await ask_gyert("esp32_hardware_station", await speech_to_text(temp_in))
+        with open(temp_in, "wb") as f:
+            f.write(await file.read())
+        text = await speech_to_text(temp_in)
+        if not text.strip():
+            return JSONResponse(status_code=400, content={"error": "Речь не распознана."})
+        reply = await ask_gyert("esp32_hardware_station", text)
         await text_to_speech(reply, audio_out)
-        return FileResponse(audio_out, media_type="audio/mpeg")
+        return FileResponse(audio_out, media_type="audio/mpeg", background=BackgroundTask(os.remove, audio_out))
+    except Exception:
+        if os.path.exists(audio_out):
+            os.remove(audio_out)
+        return JSONResponse(status_code=502, content={"error": "Не удалось подготовить голосовой ответ."})
     finally:
         if os.path.exists(temp_in): os.remove(temp_in)
 

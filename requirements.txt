@@ -4,5 +4,7 @@ fastapi==0.115.0
 uvicorn==0.30.6
 python-dotenv==1.0.1
 edge-tts>=7.2.0
+piper-tts==1.4.2
+lameenc==1.8.1
 aiohttp>=3.9.3,<3.10.0
 python-multipart==0.0.9

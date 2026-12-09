@@ -4,6 +4,14 @@ import uvicorn
 from web_app import app
 from tg_bot import bot, dp
 from verify_bot import start_verify_bot
+from local_voice import warm_local_voice
+
+
+async def prepare_voice():
+    try:
+        await asyncio.to_thread(warm_local_voice)
+    except Exception as error:
+        print(f"[TTS] Загрузка локального голоса недоступна: {type(error).__name__}")
 
 async def run_all():
     port = int(os.environ.get("PORT", 8000))
@@ -16,7 +24,8 @@ async def run_all():
     await asyncio.gather(
         server.serve(),
         dp.start_polling(bot, skip_updates=True),
-        start_verify_bot()
+        start_verify_bot(),
+        prepare_voice(),
     )
 
 if __name__ == "__main__":

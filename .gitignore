@@ -2,6 +2,7 @@
 __pycache__/
 *.db
 temp_audio/
+.voice-cache/
 build/
 dist/
 *.spec.bak

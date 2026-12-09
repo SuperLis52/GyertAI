@@ -14,6 +14,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from groq import Groq, RateLimitError
 import edge_tts
+from local_voice import synthesize_local
 
 # .env ищем в нескольких местах: рядом с .exe (dist), внутри распакованного .exe,
 # в папке проекта и в текущем каталоге — чтобы ключи находились и в среде разработки, и в сборке.
@@ -373,7 +374,7 @@ def _trim(history: list) -> list:
 async def ask_gyert(session_id: str, user_text: str) -> str:
     """Отвечает: сам решает, нужен ли поиск в интернете, и запоминает важные факты."""
     normalized_text = " ".join(user_text.casefold().split()).rstrip(".!?")
-    if os.environ.get("GYERT_PREDEFENSE") == "1" and normalized_text == PREDEFENSE_TRIGGER:
+    if normalized_text == PREDEFENSE_TRIGGER:
         return PREDEFENSE_GREETING
 
     history = get_history(session_id)
@@ -514,7 +515,12 @@ async def _race_tts(speech_text: str, output_path: str, voices):
     return None
 
 async def text_to_speech(text: str, output_path: str):
-    """Uses the primary male voice with staggered male backups."""
+    """Uses local Russian speech with network-based male backups."""
     speech_text = prepare_text_for_speech(text) or "Готово."
+    try:
+        await asyncio.to_thread(synthesize_local, speech_text, output_path)
+        return
+    except Exception as error:
+        print(f"[TTS] Локальный синтез недоступен: {type(error).__name__}")
     if not await _race_tts(speech_text, output_path, JARVIS_VOICES):
         raise RuntimeError("Мужская озвучка временно недоступна.")

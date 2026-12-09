@@ -540,6 +540,7 @@ async def handle_voice(message: types.Message):
         reply = await ask_gyert(f"tg_{chat_id}", user_text)
 
         await message.answer(
+            f"<b>Распознано:</b> {html.escape(user_text)}\n\n"
             f"🤖 <b>GyertAI:</b> {html.escape(reply)}",
             parse_mode="HTML",
             reply_markup=get_main_keyboard()
