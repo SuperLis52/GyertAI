@@ -14,9 +14,8 @@ from ai_core import (
     speech_to_text,
     text_to_speech,
     clear_history,
-    CONFERENCE_TRIGGER,
     CONFERENCE_SPEECH,
-    CONFERENCE_LEGAL,
+    is_conference_command,
     logo_path,
 )
 import accounts
@@ -415,15 +414,12 @@ async def handle_account_input(message: types.Message):
 
 # Секретная активация речи на конференции: только точное сообщение,
 # с полным совпадением регистра, пробелов и написания.
-@dp.message(F.text == CONFERENCE_TRIGGER)
+@dp.message(F.text.func(is_conference_command))
 async def handle_conference_speech(message: types.Message):
     chat_id = message.chat.id
     await bot.send_chat_action(chat_id=chat_id, action="record_voice")
 
-    # Показываем речь вместе с юридической информацией (она только в тексте,
-    # озвучивается же исключительно сама речь).
-    display_text = f"{html.escape(CONFERENCE_SPEECH)}\n\n<i>{html.escape(CONFERENCE_LEGAL)}</i>"
-    await message.answer(display_text, parse_mode="HTML")
+    await message.answer(html.escape(CONFERENCE_SPEECH), parse_mode="HTML")
 
     os.makedirs("temp_audio", exist_ok=True)
     out_mp3 = os.path.join("temp_audio", f"conference_{uuid.uuid4()}.mp3")

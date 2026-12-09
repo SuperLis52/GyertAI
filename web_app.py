@@ -1,4 +1,5 @@
 import os
+import base64
 import uuid
 import asyncio
 from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, Request
@@ -8,6 +9,7 @@ from starlette.background import BackgroundTask
 from ai_core import (
     ask_gyert,
     image_url,
+    gpt_image,
     enhance_image_prompt,
     speech_to_text,
     text_to_speech,
@@ -404,7 +406,7 @@ HTML_TEMPLATE = """
         <h1>Чем помочь?</h1>
         <p>Напишите вопрос или задайте его голосом.</p>
         <div class="suggestions">
-            <button class="btn btn-clear" onclick="preparePrompt('Как работает барометр Торричелли?')">Как работает барометр?</button>
+            <button class="btn btn-clear" onclick="preparePrompt('Объясни, как работает солнечная батарея')">Объяснить сложную тему</button>
             <button class="btn btn-clear" onclick="preparePrompt('/draw ')">Создать изображение</button>
         </div>
     </section>
@@ -1051,9 +1053,17 @@ async def api_chat_text(
                          "/draw кот в космическом шлеме",
                 "left": left,
             }
+        try:
+            paid_image = await gpt_image(prompt)
+        except RuntimeError as error:
+            return JSONResponse(status_code=503, content={"error": str(error)})
+        if paid_image is None:
+            image = image_url(await enhance_image_prompt(prompt))
+        else:
+            image = "data:image/jpeg;base64," + base64.b64encode(paid_image).decode("ascii")
         return {
             "reply": f"🎨 Рисую: {prompt}",
-            "image": image_url(await enhance_image_prompt(prompt)),
+            "image": image,
             "left": left,
         }
     try:

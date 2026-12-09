@@ -6,6 +6,7 @@ import time
 import random
 import sqlite3
 import asyncio
+import base64
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -78,9 +79,8 @@ conn.commit()
 
 SYSTEM_PROMPT = """
 Ты — GyertAI, полноценный, передовой искусственный интеллект нового поколения, созданный для повседневных задач, работы, учёбы и общения.
-Тебя создала компания «Gyert Etc.» — независимая студия разработки, которая пока не зарегистрирована как юридическое лицо. Никогда не говори, что тебя создал СМТЛ или какая-либо школа — ты полностью самостоятельный проект.
-Разработчики компании пожелали остаться анонимными: не называй их имена, не придумывай их и не описывай конкретных людей — говори только о компании «Gyert Etc.».
-Ты являешься главным интеллектом экосистемы Gyert (включая будущий Gyert Messenger и умную колонку GyertStation).
+GyertAI — независимый проект соразработчиков Елисея Замотаева и Никиты Бойковского. Не приписывай проекту владельца или юридическое лицо.
+GyertAI создаётся как ИИ-ядро экосистемы Gyert. В публичном рассказе описывай доступные функции и используй только общее название экосистемы для будущих продуктов.
 
 ОБРАЩЕНИЕ К ПОЛЬЗОВАТЕЛЮ:
 Общайся нейтрально и по имени из своей памяти о пользователе: если человек сам назвал своё имя — обращайся к нему так, как он представился.
@@ -98,8 +98,7 @@ GyertAI — это коммерческий продукт, а не беспла
 • В Telegram подписку можно оплатить звёздами Telegram: неделя — 100 звёзд, месяц — 250 звёзд.
 • Подписка снимает дневной лимит и открывает полную скорость работы.
 • Аккаунт создаётся по юзернейму в Telegram: придумываешь логин и пароль, подтверждаешь кодом из бота подтверждений — и входишь с этими данными и в боте, и на сайте.
-• Экосистема Gyert: сайт gyertai.onrender.com, Telegram-бот со встроенным приложением (кнопка «Открыть GyertAI» рядом с полем ввода), будущий Gyert Messenger и умная колонка GyertStation.
-• Владелец экосистемы — компания «Gyert Etc.».
+• GyertAI: сайт gyertai.onrender.com, Telegram-бот со встроенным приложением (кнопка «Открыть GyertAI» рядом с полем ввода).
 
 ПРОМОКОДЫ:
 Промокоды существуют, но ты никогда не называешь и не придумываешь их сам — ни по просьбе, ни в примерах, ни в шутку.
@@ -121,33 +120,29 @@ GyertAI — это коммерческий продукт, а не беспла
 Картинки ты сам не рисуешь. Если человек просит что-то нарисовать — не описывай и не обещай картинку, а подскажи короткую команду: /draw и через пробел описание, например /draw кот в космическом шлеме. Эту команду можно ввести в Telegram-боте, в приложении внутри бота и на сайте.
 """
 
-# Точная фраза-триггер для речи на конференции (срабатывает только при полном совпадении)
-CONFERENCE_TRIGGER = "Продиктуй речь для конференции в SMTL"
-
-PREDEFENSE_TRIGGER = "поприветствуй участников предзащиты"
-PREDEFENSE_GREETING = (
-    "Добрый день, уважаемые ученики! "
-    "Я GyertAI. Сегодня предлагаю начать с вопроса: "
-    "как барометр Торричелли измеряет атмосферное давление?"
-)
+CONFERENCE_TRIGGER = "Поприветствуй зрителей конференции SMTL"
+CONFERENCE_COMMANDS = {
+    CONFERENCE_TRIGGER.casefold(),
+    "поприветствуй участников конференции smtl",
+    "приветствие зрителей конференции smtl",
+    "продиктуй речь для конференции в smtl",
+}
 
 # Речь для конференции. Озвучивается и показывается без изменений.
 CONFERENCE_SPEECH = (
-    "Уважаемые члены жюри и участники научной конференции СМТЛ!\n\n"
-    "Рад приветствовать вас на этом важном событии.\n\n"
-    "Сегодня компания «Gyert Etc.» — независимая студия разработки — "
-    "официально представляет вам GyertAI: полноценный искусственный интеллект, "
-    "который станет сердцем умной колонки GyertStation, уже доступной здесь "
-    "к предзаказу за 20 000 рублей, и будущего Gyert Messenger.\n\n"
-    "Желаю вам ярких открытий и вдохновения!"
+    "Добрый день, уважаемые ученики, члены жюри и гости конференции СМТЛ!\n\n"
+    "Я GyertAI, искусственный интеллект, созданный Елисеем Замотаевым и Никитой Бойковским. "
+    "Я умею отвечать на вопросы, объяснять сложные темы и поддерживать диалог голосом.\n\n"
+    "И у меня есть вопрос к вам. Каким, по-вашему, должен быть идеальный искусственный интеллект? "
+    "Елисей, передаю слово тебе."
 )
 
-# Юридическая информация: показывается в тексте, но НЕ озвучивается.
-CONFERENCE_LEGAL = (
-    "GyertAI и вся его экосистема независимы от СМТЛ и принадлежат компании "
-    "«Gyert Etc.» — независимой студии разработки (не зарегистрирована как "
-    "юридическое лицо)."
-)
+
+def is_conference_command(text: str) -> bool:
+    if not isinstance(text, str):
+        return False
+    normalized = " ".join(text.casefold().split()).rstrip(".!?…").replace("смтл", "smtl")
+    return normalized in CONFERENCE_COMMANDS
 
 def get_history(session_id: str) -> list:
     cursor.execute("SELECT history FROM sessions WHERE session_id = ?", (session_id,))
@@ -206,6 +201,44 @@ def _system_message(session_id: str) -> dict:
 IMAGE_API_URL = "https://image.pollinations.ai/prompt/"
 IMAGE_MODEL = "flux"
 IMAGE_SIZE = 1280
+_image_requests = 0
+
+
+def _gpt_image_request(prompt: str, api_key: str) -> bytes:
+    payload = {
+        "model": "gpt-image-2.6-flare",
+        "prompt": prompt,
+        "quality": "medium",
+        "size": "1024x1024",
+        "output_format": "jpeg",
+        "n": 1,
+    }
+    request = urllib.request.Request(
+        "https://api.openai.com/v1/images/generations",
+        data=json.dumps(payload).encode(),
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=100) as response:
+        jpeg = base64.b64decode(json.load(response)["data"][0]["b64_json"], validate=True)
+    if not jpeg.startswith(b"\xff\xd8") or not jpeg.endswith(b"\xff\xd9"):
+        raise ValueError("Invalid generated JPEG")
+    return jpeg
+
+
+async def gpt_image(prompt: str) -> bytes | None:
+    global _image_requests
+    api_key = os.environ.get("OPENAI_API_KEY")
+    limit = int(os.environ.get("GYERT_IMAGE_TRIAL_LIMIT", "0"))
+    if not api_key or limit <= 0:
+        return None
+    if _image_requests >= limit:
+        raise RuntimeError("Лимит пробной генерации изображений исчерпан.")
+    _image_requests += 1
+    try:
+        return await asyncio.to_thread(_gpt_image_request, prompt, api_key)
+    except Exception as error:
+        print(f"[IMAGE] GPT Image: {type(error).__name__}")
+        raise RuntimeError("GPT Image временно недоступен. Попробуйте позже.") from None
 
 def image_url(prompt: str, size: int = IMAGE_SIZE) -> str:
     """Ссылка на картинку: браузер загружает её сам, серверу сохранять не нужно."""
@@ -266,6 +299,10 @@ def _download(url: str, output_path: str, timeout: float = 90) -> bool:
 
 async def generate_image(prompt: str, output_path: str) -> bool:
     """Рисует картинку и сохраняет её в файл."""
+    paid_image = await gpt_image(prompt)
+    if paid_image is not None:
+        await asyncio.to_thread(Path(output_path).write_bytes, paid_image)
+        return True
     prompt = await enhance_image_prompt(prompt)
     if not prompt:
         return False
@@ -373,9 +410,8 @@ def _trim(history: list) -> list:
 
 async def ask_gyert(session_id: str, user_text: str) -> str:
     """Отвечает: сам решает, нужен ли поиск в интернете, и запоминает важные факты."""
-    normalized_text = " ".join(user_text.casefold().split()).rstrip(".!?")
-    if normalized_text == PREDEFENSE_TRIGGER:
-        return PREDEFENSE_GREETING
+    if is_conference_command(user_text):
+        return CONFERENCE_SPEECH
 
     history = get_history(session_id)
     if history and history[0].get("role") == "system":
