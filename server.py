@@ -2,7 +2,7 @@
 import asyncio
 import uvicorn
 from web_app import app
-from tg_bot import bot, dp
+from tg_bot import bot, dp, configure_telegram_menu
 from verify_bot import start_verify_bot
 from local_voice import warm_local_voice
 
@@ -26,6 +26,7 @@ async def run_all():
         dp.start_polling(bot, skip_updates=True),
         start_verify_bot(),
         prepare_voice(),
+        configure_telegram_menu(),
     )
 
 if __name__ == "__main__":

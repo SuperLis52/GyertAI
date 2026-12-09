@@ -8,14 +8,6 @@ hiddenimports = []
 tmp_ret = collect_all('customtkinter')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
-# Кладём .env внутрь сборки, чтобы установленное приложение находило ключи API.
-for _extra in ('edge_tts',):
-    _t = collect_all(_extra)
-    datas += _t[0]; binaries += _t[1]; hiddenimports += _t[2]
-
-if os.path.exists('.env'):
-    datas.append(('.env', '.'))
-
 # Логотип: PNG с прозрачным фоном из assets попадает в сборку, а из него делается
 # .ico — он становится значком самой программы и установщика.
 if os.path.exists('assets'):
@@ -55,13 +47,12 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
-# Папка сборки (не один файл): так приложение запускается мгновенно и его
-# удобно положить в установщик, который ставит GyertAI как обычную программу.
 exe = EXE(
     pyz,
     a.scripts,
+    a.binaries,
+    a.datas,
     [],
-    exclude_binaries=True,
     name='GyertAI',
     debug=False,
     bootloader_ignore_signals=False,
@@ -74,14 +65,4 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=ICON,
-)
-
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.datas,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    name='GyertAI',
 )

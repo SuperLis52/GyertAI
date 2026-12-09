@@ -9,7 +9,8 @@ from starlette.background import BackgroundTask
 from ai_core import (
     ask_gyert,
     image_url,
-    gpt_image,
+    provider_image,
+    analyze_transcript,
     enhance_image_prompt,
     speech_to_text,
     text_to_speech,
@@ -42,6 +43,7 @@ HTML_TEMPLATE = """
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script>document.documentElement.dataset.theme = localStorage.getItem('gyert_theme') || 'light';</script>
 <title>GyertAI — независимый искусственный интеллект</title>
 <!--{{FAVICON}}-->
 <!--{{TELEGRAM_SDK}}-->
@@ -383,6 +385,21 @@ HTML_TEMPLATE = """
         .voice { min-width: min(190px, 55vw); }
     }
     @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; scroll-behavior: auto !important; } }
+    :root[data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #121426; --panel: #1b2036; --panel-2: #252b44; --border: #3a415e;
+        --text: #f3f4ff; --muted: #bec7e0; --faint: #a7b0ce; --accent: #b6a8ff;
+    }
+    [data-theme="dark"] :is(.btn-clear, .composer-inner, .modal, .field, .suggestions .btn) {
+        background: var(--panel); border-color: var(--border);
+    }
+    [data-theme="dark"] .row.user .bubble { background: #37306a; color: var(--text); }
+    [data-theme="dark"] :is(.icon-btn, .btn-live, .voice-play) { color: #1d1539; }
+    [data-theme="dark"] #text-input::placeholder { color: var(--muted); }
+    .chat-settings { max-width: 760px; margin: 0 auto 8px; display: flex; flex-wrap: wrap; gap: 7px; }
+    .chat-settings .btn, .chat-settings select { padding: 6px 9px; font-size: .79rem; }
+    .chat-settings select { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 9px; }
+    .copy-answer { display: block; margin-top: 8px; font-size: .77rem; padding: 4px 8px; }
 </style>
 </head>
 <body>
@@ -414,6 +431,14 @@ HTML_TEMPLATE = """
 </main>
 
 <div class="composer">
+    <div class="chat-settings">
+        <button class="btn btn-clear" id="theme-switch" type="button" onclick="toggleTheme()">Тема</button>
+        <select id="chat-style" aria-label="Стиль общения" onchange="localStorage.setItem('gyert_style', this.value)">
+            <option value="standard">Обычный</option><option value="casual">Неформальный</option><option value="brief">Коротко</option>
+        </select>
+        <button class="btn btn-clear" type="button" onclick="document.getElementById('analysis-file').click()">Разобрать аудио</button>
+        <input type="file" id="analysis-file" accept="audio/*,.ogg,.webm,.m4a" hidden onchange="analyzeFile(this)">
+    </div>
     <div class="composer-inner">
         <input type="text" id="text-input" aria-label="Сообщение" placeholder="Напишите сообщение…" onkeydown="if(event.key==='Enter' && !event.isComposing) sendText()">
         <button class="icon-btn" id="mic-btn" onclick="toggleVoice()" aria-label="Записать голосовое сообщение" aria-pressed="false" title="Записать голосовое сообщение">🎙</button>
@@ -544,6 +569,20 @@ HTML_TEMPLATE = """
             picture.onload = scrollDown;
             bubble.appendChild(picture);
         }
+        if (sender === 'ai' && text) {
+            const copy = document.createElement('button');
+            copy.className = 'btn btn-clear copy-answer';
+            copy.textContent = 'Скопировать ответ';
+            copy.onclick = async () => {
+                try {
+                    await navigator.clipboard.writeText(text);
+                    copy.textContent = 'Скопировано';
+                } catch {
+                    copy.textContent = 'Копирование недоступно';
+                }
+            };
+            bubble.appendChild(copy);
+        }
         row.appendChild(avatar);
         row.appendChild(bubble);
         chatInner.appendChild(row);
@@ -554,6 +593,33 @@ HTML_TEMPLATE = """
     function preparePrompt(text) {
         textInput.value = text;
         textInput.focus();
+    }
+
+    const styleSelect = document.getElementById('chat-style');
+    styleSelect.value = localStorage.getItem('gyert_style') || 'standard';
+    const themeSwitch = document.getElementById('theme-switch');
+    function updateThemeLabel() {
+        themeSwitch.textContent = document.documentElement.dataset.theme === 'dark' ? 'Светлая тема' : 'Тёмная тема';
+    }
+    function toggleTheme() {
+        const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+        document.documentElement.dataset.theme = theme;
+        localStorage.setItem('gyert_theme', theme);
+        updateThemeLabel();
+    }
+    updateThemeLabel();
+
+    function analyzeFile(input) {
+        const file = input.files[0];
+        input.value = '';
+        if (!file || isBusy || isRecording || textInput.disabled) return;
+        if (file.size > 20 * 1024 * 1024) {
+            setVoiceStatus('Выберите аудио до 20 МБ.');
+            return;
+        }
+        isBusy = true;
+        setVoiceStatus('Расшифровываю и разбираю аудио…');
+        sendVoice(file, 'analyze');
     }
 
     function fmtTime(sec) {
@@ -699,6 +765,7 @@ HTML_TEMPLATE = """
         fd.append('token', accToken);
         fd.append('voice', voiceToggle.checked ? '1' : '0');
         fd.append('defer_audio', '1');
+        fd.append('style', styleSelect.value);
         try {
             const res = await fetch('/api/chat_text', { method: 'POST', body: fd });
             const data = await res.json();
@@ -778,12 +845,14 @@ HTML_TEMPLATE = """
         }
     }
 
-    async function sendVoice(blob) {
+    async function sendVoice(blob, mode = 'chat') {
         const fd = new FormData();
-        fd.append('file', blob, 'voice.webm');
+        fd.append('file', blob, blob.name || 'voice.webm');
         fd.append('session_id', sessionId);
         fd.append('token', accToken);
         fd.append('defer_audio', '1');
+        fd.append('style', styleSelect.value);
+        fd.append('mode', mode);
         try {
             const res = await fetch('/api/voice', { method: 'POST', body: fd });
             const data = await res.json();
@@ -1039,7 +1108,7 @@ async def api_clear(session_id: str = Form("default")):
 async def api_chat_text(
     background_tasks: BackgroundTasks,
     text: str = Form(...), session_id: str = Form("default"), token: str = Form(""),
-    voice: str = Form("0"), defer_audio: str = Form("0"),
+    voice: str = Form("0"), defer_audio: str = Form("0"), style: str = Form("standard"),
 ):
     identity = accounts.resolve_identity(accounts.username_by_token(token), session_id)
     allowed, left = accounts.consume_request(identity)
@@ -1054,20 +1123,20 @@ async def api_chat_text(
                 "left": left,
             }
         try:
-            paid_image = await gpt_image(prompt)
+            hosted_image = await provider_image(prompt)
         except RuntimeError as error:
             return JSONResponse(status_code=503, content={"error": str(error)})
-        if paid_image is None:
+        if hosted_image is None:
             image = image_url(await enhance_image_prompt(prompt))
         else:
-            image = "data:image/jpeg;base64," + base64.b64encode(paid_image).decode("ascii")
+            image = "data:image/jpeg;base64," + base64.b64encode(hosted_image).decode("ascii")
         return {
             "reply": f"🎨 Рисую: {prompt}",
             "image": image,
             "left": left,
         }
     try:
-        reply = await ask_gyert(session_id, text)
+        reply = await ask_gyert(session_id, text, style)
         result = {"reply": reply, "left": left}
         # Ползунок голосовых ответов включён: ответ отдаём голосовым, без автоплея.
         if voice == "1":
@@ -1084,19 +1153,28 @@ async def api_chat_text(
 async def api_voice(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...), session_id: str = Form("default"), token: str = Form(""),
-    defer_audio: str = Form("0"),
+    defer_audio: str = Form("0"), style: str = Form("standard"), mode: str = Form("chat"),
 ):
     identity = accounts.resolve_identity(accounts.username_by_token(token), session_id)
     allowed, left = accounts.consume_request(identity)
     if not allowed:
         return JSONResponse(status_code=429, content={"error": limit_message()})
-    temp_in = os.path.join("temp_audio", f"in_{uuid.uuid4()}.webm")
+    suffix = os.path.splitext(file.filename or "")[1].lower()
+    if suffix not in {".wav", ".webm", ".ogg", ".mp3", ".m4a", ".flac", ".mp4", ".mpeg", ".mpga"}:
+        return JSONResponse(status_code=400, content={"error": "Выберите поддерживаемый аудиофайл."})
+    temp_in = os.path.join("temp_audio", f"in_{uuid.uuid4()}{suffix}")
     try:
-        with open(temp_in, "wb") as f: f.write(await file.read())
+        audio = await file.read(20 * 1024 * 1024 + 1)
+        if len(audio) > 20 * 1024 * 1024:
+            return JSONResponse(status_code=413, content={"error": "Максимальный размер аудио — 20 МБ."})
+        with open(temp_in, "wb") as f:
+            f.write(audio)
         user_text = await speech_to_text(temp_in)
         if not user_text.strip():
             return JSONResponse(status_code=400, content={"error": "Речь не распознана. Попробуйте ещё раз."})
-        reply = await ask_gyert(session_id, user_text)
+        if mode == "analyze":
+            return {"user_text": user_text, "reply": await analyze_transcript(user_text), "left": left}
+        reply = await ask_gyert(session_id, user_text, style)
         if defer_audio == "1":
             audio_id = schedule_voice_reply(background_tasks, reply)
             return {"user_text": user_text, "reply": reply, "audio_id": audio_id, "left": left}

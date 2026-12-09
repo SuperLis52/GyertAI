@@ -16,6 +16,7 @@ from ai_core import (
     clear_history,
     CONFERENCE_SPEECH,
     is_conference_command,
+    analyze_transcript,
     logo_path,
 )
 import accounts
@@ -491,6 +492,38 @@ async def cmd_draw(message: types.Message):
         return
     await send_generated_image(message, prompt)
 
+@dp.message(Command("analyze"))
+async def cmd_analyze(message: types.Message):
+    source = message.reply_to_message
+    voice = source.voice if source else None
+    if voice is None:
+        await message.answer("Ответьте командой /analyze на голосовое сообщение, которое хотите разобрать.")
+        return
+    if voice.file_size and voice.file_size > 20 * 1024 * 1024:
+        await message.answer("Выберите голосовое сообщение до 20 МБ.")
+        return
+    if not await check_limit(message):
+        return
+    os.makedirs("temp_audio", exist_ok=True)
+    recording = os.path.join("temp_audio", f"analysis_{uuid.uuid4()}.ogg")
+    try:
+        await bot.send_chat_action(chat_id=message.chat.id, action="typing")
+        await bot.download(file=voice.file_id, destination=recording)
+        transcript = await speech_to_text(recording)
+        if not transcript.strip():
+            await message.answer("Речь не распознана.")
+            return
+        summary = await analyze_transcript(transcript)
+        await message.answer("Разбор голосового\n\n" + summary)
+        for offset in range(0, len(transcript), 3500):
+            await message.answer("Расшифровка\n\n" + transcript[offset:offset + 3500])
+    except Exception:
+        await message.answer("Не удалось разобрать голосовое. Попробуйте ещё раз.")
+    finally:
+        if os.path.exists(recording):
+            os.remove(recording)
+
+
 @dp.message(F.text)
 async def handle_text(message: types.Message):
     if not await check_limit(message):
@@ -564,8 +597,7 @@ async def start_web_server():
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
 
-async def main():
-    await bot.delete_webhook(drop_pending_updates=True)
+async def configure_telegram_menu():
     # Кнопка приложения рядом с полем ввода — встроенное приложение вместо бота-как-чата
     if MINI_APP_URL:
         try:
@@ -583,11 +615,17 @@ async def main():
             types.BotCommand(command="app", description="Приложение GyertAI"),
             types.BotCommand(command="draw", description="Нарисовать картинку"),
             types.BotCommand(command="tts", description="Озвучить текст"),
+            types.BotCommand(command="analyze", description="Разобрать голосовое в ответе"),
             types.BotCommand(command="account", description="Аккаунт и подписка"),
             types.BotCommand(command="help", description="Команды и поддержка"),
         ])
     except Exception as e:
         print("Не удалось обновить меню команд:", e)
+
+
+async def main():
+    await bot.delete_webhook(drop_pending_updates=True)
+    await configure_telegram_menu()
     asyncio.create_task(start_web_server())
     print("🤖 Telegram-бот GyertAI успешно запущен!")
     await dp.start_polling(bot, skip_updates=True)

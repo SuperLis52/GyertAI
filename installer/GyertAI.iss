@@ -1,10 +1,10 @@
 ; Установщик GyertAI (Inno Setup 6).
 ; Сборка: ISCC.exe installer\GyertAI.iss
-; Требуется готовая папка dist\GyertAI (её создаёт PyInstaller по GyertAI.spec).
+; Требуется готовый исполняемый файл dist\GyertAI.exe.
 
 #define AppName "GyertAI"
 #define AppVersion "1.0"
-#define AppPublisher "Gyert Etc."
+#define AppPublisher "GyertAI"
 #define AppExeName "GyertAI.exe"
 
 ; Значок установщика: его делает PyInstaller из assets\logo.png (файл assets\logo.ico).
@@ -42,7 +42,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "..\dist\GyertAI\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "..\dist\GyertAI.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
