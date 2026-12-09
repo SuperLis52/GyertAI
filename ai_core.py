@@ -2,7 +2,6 @@
 import re
 import sys
 import json
-import io
 import time
 import random
 import sqlite3
@@ -15,7 +14,6 @@ from pathlib import Path
 from dotenv import load_dotenv
 from groq import Groq, RateLimitError
 import edge_tts
-from gtts import gTTS
 
 # .env ищем в нескольких местах: рядом с .exe (dist), внутри распакованного .exe,
 # в папке проекта и в текущем каталоге — чтобы ключи находились и в среде разработки, и в сборке.
@@ -468,20 +466,8 @@ async def _edge_tts_save(speech_text: str, output_path: str, voice: str):
     )
     await asyncio.wait_for(communicate.save(output_path), timeout=TTS_TIMEOUT)
 
-# Сервис edge-tts нестабилен: запрос наугад падает с ServerTimeoutError или
-# NoAudioReceived, причём сбой не привязан к конкретному голосу. Раньше голоса
-# перебирались по очереди, и каждая неудачная попытка съедала до 12 секунд ожидания —
-# из-за этого 18-секундный ответ озвучивался почти 30 секунд. Теперь голоса
-# запускаются одновременно и берётся первый готовый результат: зависший голос
-# больше не задерживает ответ.
-TTS_TIMEOUT = 12.0
-TTS_ROUNDS = 2
-# Фора основному голосу перед запасными, чтобы он выигрывал, когда сервис в порядке.
-TTS_STAGGER = 0.8
-
-# Голос закрепляется за тем, который сработал: иначе из-за случайных сбоев
-# ассистент перескакивал бы между голосами прямо посреди диалога.
-_preferred_voice = JARVIS_VOICES[0]
+TTS_TIMEOUT = 9.0
+TTS_STAGGER = 0.9
 
 async def _edge_tts_after(delay: float, speech_text: str, output_path: str, voice: str):
     if delay:
@@ -527,63 +513,8 @@ async def _race_tts(speech_text: str, output_path: str, voices):
                     pass
     return None
 
-def _fallback_audio(text: str) -> bytes:
-    buffer = io.BytesIO()
-    gTTS(text=text, lang="ru", timeout=(3, 5)).write_to_fp(buffer)
-    return buffer.getvalue()
-
-
-async def text_to_speech_web(text: str, output_path: str):
-    """Keeps both providers in flight so a slow primary cannot delay fallback."""
-    speech_text = prepare_text_for_speech(text) or "Готово."
-    edge_path = f"{output_path}.edge"
-
-    async def primary():
-        await _edge_tts_save(speech_text, edge_path, _preferred_voice)
-        return Path(edge_path).read_bytes()
-
-    async def fallback():
-        await asyncio.sleep(0.65)
-        return await asyncio.to_thread(_fallback_audio, speech_text)
-
-    tasks = [asyncio.create_task(primary()), asyncio.create_task(fallback())]
-    try:
-        async with asyncio.timeout(14):
-            for completed in asyncio.as_completed(tasks):
-                try:
-                    audio = await completed
-                except Exception:
-                    continue
-                if len(audio) > 1000:
-                    Path(output_path).write_bytes(audio)
-                    return
-        raise RuntimeError("Озвучка недоступна")
-    finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        Path(edge_path).unlink(missing_ok=True)
-
-
 async def text_to_speech(text: str, output_path: str):
-    global _preferred_voice
+    """Uses the primary male voice with staggered male backups."""
     speech_text = prepare_text_for_speech(text) or "Готово."
-    order = (_preferred_voice,) + tuple(v for v in JARVIS_VOICES if v != _preferred_voice)
-
-    for attempt in range(TTS_ROUNDS):
-        voice = await _race_tts(speech_text, output_path, order)
-        if voice:
-            _preferred_voice = voice
-            return
-        if attempt < TTS_ROUNDS - 1:
-            await asyncio.sleep(0.5)
-
-    print(
-        "[TTS] Мужской голос недоступен. Включаю резервный синтез — "
-        "он звучит ЖЕНСКИМ голосом."
-    )
-    loop = asyncio.get_event_loop()
-    def _fallback():
-        tts = gTTS(text=speech_text, lang="ru")
-        tts.save(output_path)
-    await loop.run_in_executor(None, _fallback)
+    if not await _race_tts(speech_text, output_path, JARVIS_VOICES):
+        raise RuntimeError("Мужская озвучка временно недоступна.")

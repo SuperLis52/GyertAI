@@ -534,6 +534,9 @@ async def handle_voice(message: types.Message):
     try:
         await bot.download(file=message.voice.file_id, destination=in_ogg)
         user_text = await speech_to_text(in_ogg)
+        if not user_text.strip():
+            await message.answer("Речь не распознана. Попробуйте записать вопрос ещё раз.")
+            return
         reply = await ask_gyert(f"tg_{chat_id}", user_text)
 
         await message.answer(

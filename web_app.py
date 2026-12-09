@@ -10,7 +10,6 @@ from ai_core import (
     enhance_image_prompt,
     speech_to_text,
     text_to_speech,
-    text_to_speech_web,
     clear_history,
     logo_path,
 )
@@ -1115,7 +1114,7 @@ async def synthesize_voice_reply(audio_id: str, reply: str):
     base = os.path.join("temp_audio", audio_id)
     temporary_path = f"{base}.working"
     try:
-        await text_to_speech_web(reply, temporary_path)
+        await text_to_speech(reply, temporary_path)
         os.replace(temporary_path, f"{base}.mp3")
     except Exception:
         if os.path.exists(temporary_path):

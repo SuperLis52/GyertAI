@@ -9,7 +9,7 @@ tmp_ret = collect_all('customtkinter')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 
 # Кладём .env внутрь сборки, чтобы установленное приложение находило ключи API.
-for _extra in ('edge_tts', 'gtts'):
+for _extra in ('edge_tts',):
     _t = collect_all(_extra)
     datas += _t[0]; binaries += _t[1]; hiddenimports += _t[2]
 
