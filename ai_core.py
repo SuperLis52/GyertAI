@@ -124,6 +124,13 @@ GyertAI — это коммерческий продукт, а не беспла
 # Точная фраза-триггер для речи на конференции (срабатывает только при полном совпадении)
 CONFERENCE_TRIGGER = "Продиктуй речь для конференции в SMTL"
 
+PREDEFENSE_TRIGGER = "поприветствуй участников предзащиты"
+PREDEFENSE_GREETING = (
+    "Добрый день, ученики и посетители конференции! "
+    "Я GyertAI. Сегодня предлагаю начать с вопроса: "
+    "как барометр Торричелли измеряет атмосферное давление?"
+)
+
 # Речь для конференции. Озвучивается и показывается без изменений.
 CONFERENCE_SPEECH = (
     "Уважаемые члены жюри и участники научной конференции СМТЛ!\n\n"
@@ -366,6 +373,10 @@ def _trim(history: list) -> list:
 
 async def ask_gyert(session_id: str, user_text: str) -> str:
     """Отвечает: сам решает, нужен ли поиск в интернете, и запоминает важные факты."""
+    normalized_text = " ".join(user_text.casefold().split()).rstrip(".!?")
+    if os.environ.get("GYERT_PREDEFENSE") == "1" and normalized_text == PREDEFENSE_TRIGGER:
+        return PREDEFENSE_GREETING
+
     history = get_history(session_id)
     if history and history[0].get("role") == "system":
         history[0] = _system_message(session_id)

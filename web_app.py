@@ -1,7 +1,7 @@
 import os
 import uuid
 import asyncio
-from fastapi import FastAPI, UploadFile, File, Form, Request
+from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, Request
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from ai_core import (
@@ -557,8 +557,14 @@ HTML_TEMPLATE = """
             if (audio.paused) { activeVoiceAudio = audio; audio.play().catch(() => {}); }
             else { audio.pause(); }
         };
-        audio.onplay = () => { playBtn.innerText = '⏸'; };
-        audio.onpause = () => { playBtn.innerText = '▶'; };
+        audio.onplaying = () => {
+            playBtn.innerText = '⏸';
+            setVoiceStatus('Воспроизведение');
+        };
+        audio.onpause = () => {
+            playBtn.innerText = '▶';
+            setVoiceStatus('🎙 Голосовой режим');
+        };
         audio.ontimeupdate = () => { time.innerText = fmtTime(audio.currentTime); paint(); };
         audio.onloadedmetadata = () => { time.innerText = fmtTime(audio.duration); paint(); };
         audio.onended = () => {
@@ -672,13 +678,15 @@ HTML_TEMPLATE = """
                 setVoiceStatus('🎙 Слушаю… нажмите 🎙 ещё раз, чтобы отправить');
             } catch (e) {
                 stopStream();
-                setVoiceStatus('Нет доступа к микрофону — разрешите его в браузере.');
+                setVoiceStatus(e.name === 'NotFoundError'
+                    ? 'Микрофон не найден. Подключите микрофон и повторите.'
+                    : 'Не удалось включить микрофон. Проверьте разрешение в браузере и настройки устройства.');
             }
         } else {
             isRecording = false;
             isBusy = true;
             micBtn.style.background = '';
-            setVoiceStatus('⏳ Обрабатываю речь и готовлю голосовой ответ…');
+            setVoiceStatus('Готовлю ответ…');
             try { mediaRecorder.stop(); } catch (e) {}
         }
     }
@@ -688,6 +696,7 @@ HTML_TEMPLATE = """
         fd.append('file', blob, 'voice.webm');
         fd.append('session_id', sessionId);
         fd.append('token', accToken);
+        fd.append('defer_audio', '1');
         try {
             const res = await fetch('/api/voice', { method: 'POST', body: fd });
             const data = await res.json();
@@ -696,19 +705,33 @@ HTML_TEMPLATE = """
                 return;
             }
             if (data.user_text) addMessage(data.user_text, 'user');
-            // Голосовой ввод — и ответ голосовым сообщением: не читаем вслух сразу,
-            // а отдаём пузырём, который человек включает сам.
-            if (data.audio_url) {
+            if (data.audio_id) {
+                addMessage(data.reply, 'ai');
+                setVoiceStatus('Текст готов. Озвучиваю…');
+                const audioUrl = await waitForVoice(data.audio_id);
+                renderVoice(audioUrl, '');
+            } else if (data.audio_url) {
                 renderVoice(data.audio_url, data.reply);
             } else {
                 addMessage(data.reply, 'ai');
             }
             setVoiceStatus('🎙 Голосовой режим');
         } catch (e) {
-            setVoiceStatus('⚠️ Ошибка соединения: ' + e);
+            setVoiceStatus('⚠️ ' + e.message);
         } finally {
             isBusy = false;
         }
+    }
+
+    async function waitForVoice(id) {
+        const deadline = Date.now() + 60000;
+        while (Date.now() < deadline) {
+            const response = await fetch('/api/voice/audio/' + id, { cache: 'no-store' });
+            if (response.ok && response.status !== 202) return (await response.json()).audio_url;
+            if (response.status !== 202) break;
+            await new Promise(resolve => setTimeout(resolve, 750));
+        }
+        throw new Error('Не удалось подготовить звук. Текст ответа уже в чате.');
     }
 
     // --- Аккаунт, подписка и промокоды ------------------------------------
@@ -948,7 +971,9 @@ async def api_chat_text(
 
 @app.post("/api/voice")
 async def api_voice(
-    file: UploadFile = File(...), session_id: str = Form("default"), token: str = Form("")
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...), session_id: str = Form("default"), token: str = Form(""),
+    defer_audio: str = Form("0"),
 ):
     identity = accounts.resolve_identity(accounts.username_by_token(token), session_id)
     allowed, left = accounts.consume_request(identity)
@@ -958,7 +983,16 @@ async def api_voice(
     try:
         with open(temp_in, "wb") as f: f.write(await file.read())
         user_text = await speech_to_text(temp_in)
+        if not user_text.strip():
+            return JSONResponse(status_code=400, content={"error": "Речь не распознана. Попробуйте ещё раз."})
         reply = await ask_gyert(session_id, user_text)
+        if defer_audio == "1":
+            audio_id = uuid.uuid4().hex
+            pending_path = os.path.join("temp_audio", f"{audio_id}.pending")
+            with open(pending_path, "x"):
+                pass
+            background_tasks.add_task(synthesize_voice_reply, audio_id, reply)
+            return {"user_text": user_text, "reply": reply, "audio_id": audio_id, "left": left}
         audio_filename = f"{uuid.uuid4()}.mp3"
         await text_to_speech(reply, os.path.join("temp_audio", audio_filename))
         return {
@@ -970,6 +1004,29 @@ async def api_voice(
     except Exception as e: return JSONResponse(status_code=500, content={"error": str(e)})
     finally:
         if os.path.exists(temp_in): os.remove(temp_in)
+
+
+async def synthesize_voice_reply(audio_id: str, reply: str):
+    base = os.path.join("temp_audio", audio_id)
+    temporary_path = f"{base}.working"
+    try:
+        await text_to_speech(reply, temporary_path)
+        os.replace(temporary_path, f"{base}.mp3")
+    except Exception:
+        if os.path.exists(temporary_path):
+            os.remove(temporary_path)
+    finally:
+        os.remove(f"{base}.pending")
+
+
+@app.get("/api/voice/audio/{audio_id}")
+async def voice_audio_status(audio_id: uuid.UUID):
+    filename = audio_id.hex
+    if os.path.exists(os.path.join("temp_audio", f"{filename}.mp3")):
+        return {"audio_url": f"/audio/{filename}.mp3"}
+    if os.path.exists(os.path.join("temp_audio", f"{filename}.pending")):
+        return JSONResponse(status_code=202, content={"status": "pending"})
+    return JSONResponse(status_code=404, content={"error": "audio_unavailable"})
 
 @app.post("/api/esp32_audio")
 async def api_esp32(file: UploadFile = File(...)):
