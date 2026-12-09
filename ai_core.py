@@ -2,6 +2,7 @@
 import re
 import sys
 import json
+import io
 import time
 import random
 import sqlite3
@@ -126,7 +127,7 @@ CONFERENCE_TRIGGER = "Продиктуй речь для конференции 
 
 PREDEFENSE_TRIGGER = "поприветствуй участников предзащиты"
 PREDEFENSE_GREETING = (
-    "Добрый день, ученики и посетители конференции! "
+    "Добрый день, уважаемые ученики! "
     "Я GyertAI. Сегодня предлагаю начать с вопроса: "
     "как барометр Торричелли измеряет атмосферное давление?"
 )
@@ -449,8 +450,9 @@ def prepare_text_for_speech(text: str) -> str:
     # Исправляем произношение бренда на правильное русское звучание
     # Название компании: Gyert Etc. читается по-русски как «Герт Этк»
     clean = re.sub(r'Gyert\s+Etc\.?', 'Герт Этк', clean, flags=re.IGNORECASE)
-    clean = re.sub(r'Gyert\s*AI', 'Герт Эй Ай', clean, flags=re.IGNORECASE)
-    clean = re.sub(r'GyertStation', 'Герт Стейшн', clean, flags=re.IGNORECASE)
+    clean = re.sub(r'Gyert\s*AI', 'Гертэйай', clean, flags=re.IGNORECASE)
+    clean = re.sub(r'GyertStation', 'Гертстейшон', clean, flags=re.IGNORECASE)
+    clean = re.sub(r'GyertLang', 'Гертлэнг', clean, flags=re.IGNORECASE)
     clean = re.sub(r'Gyert', 'Герт', clean, flags=re.IGNORECASE)
     # Аббревиатуры
     clean = re.sub(r'\bSMTL\b', 'Эс Эм Тэ Эл', clean)
@@ -524,6 +526,44 @@ async def _race_tts(speech_text: str, output_path: str, voices):
                 except OSError:
                     pass
     return None
+
+def _fallback_audio(text: str) -> bytes:
+    buffer = io.BytesIO()
+    gTTS(text=text, lang="ru", timeout=(3, 5)).write_to_fp(buffer)
+    return buffer.getvalue()
+
+
+async def text_to_speech_web(text: str, output_path: str):
+    """Keeps both providers in flight so a slow primary cannot delay fallback."""
+    speech_text = prepare_text_for_speech(text) or "Готово."
+    edge_path = f"{output_path}.edge"
+
+    async def primary():
+        await _edge_tts_save(speech_text, edge_path, _preferred_voice)
+        return Path(edge_path).read_bytes()
+
+    async def fallback():
+        await asyncio.sleep(0.65)
+        return await asyncio.to_thread(_fallback_audio, speech_text)
+
+    tasks = [asyncio.create_task(primary()), asyncio.create_task(fallback())]
+    try:
+        async with asyncio.timeout(14):
+            for completed in asyncio.as_completed(tasks):
+                try:
+                    audio = await completed
+                except Exception:
+                    continue
+                if len(audio) > 1000:
+                    Path(output_path).write_bytes(audio)
+                    return
+        raise RuntimeError("Озвучка недоступна")
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        Path(edge_path).unlink(missing_ok=True)
+
 
 async def text_to_speech(text: str, output_path: str):
     global _preferred_voice

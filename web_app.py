@@ -10,6 +10,7 @@ from ai_core import (
     enhance_image_prompt,
     speech_to_text,
     text_to_speech,
+    text_to_speech_web,
     clear_history,
     logo_path,
 )
@@ -319,57 +320,110 @@ HTML_TEMPLATE = """
         .bubble { max-width: 84%; }
         .chat-area { padding: 18px 12px 8px; }
     }
+    :root {
+        color-scheme: light;
+        --bg: #f7f8fc; --panel: #fff; --panel-2: #eef0fa; --border: #dce0ef;
+        --text: #192035; --muted: #505b77; --faint: #67728d;
+        --accent: #473bc4; --accent-2: #5844e5; --accent-3: #3a2aa9;
+    }
+    body { font-family: "Segoe UI", system-ui, sans-serif; min-height: 100dvh; }
+    .topbar {
+        min-height: 68px; padding: 10px clamp(16px, 5vw, 72px);
+        background: var(--panel); box-shadow: none; backdrop-filter: none;
+    }
+    .brand { gap: 9px; }
+    .brand-logo { height: 36px; width: 36px; filter: none; }
+    .brand-orb { width: 32px; height: 32px; background: var(--accent); animation: none; box-shadow: none; }
+    .brand-orb::after { display: none; }
+    .brand-name { font: 750 1.15rem "Segoe UI", sans-serif; color: var(--text); letter-spacing: -.035em; text-shadow: none; }
+    .btn-clear { background: white; color: var(--muted); border-radius: 12px; }
+    .btn-help { font: 600 .86rem "Segoe UI", sans-serif; letter-spacing: normal; text-transform: none; }
+    .btn-live, .icon-btn, .voice-play { background: var(--accent); color: white; box-shadow: none; }
+    .btn-live:hover, .icon-btn:hover, .voice-play:hover { box-shadow: none; }
+    button:focus-visible, a:focus-visible, .switch:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .chat-area { padding: clamp(20px, 5vh, 60px) 16px 16px; min-height: 0; }
+    .chat-inner { max-width: 760px; gap: 20px; }
+    .welcome { margin: auto; width: min(100%, 760px); padding: 24px 12px; }
+    .welcome[hidden] { display: none; }
+    .welcome-logo { width: 88px; height: 88px; object-fit: contain; margin-bottom: 12px; }
+    .welcome h1 { font-size: clamp(2.2rem, 5vw, 4rem); line-height: 1.04; letter-spacing: -.055em; }
+    .welcome p { color: var(--muted); margin: 14px 0 24px; font-size: 1.08rem; }
+    .suggestions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .suggestions .btn { color: var(--accent); border-color: #dfdcfc; background: #f0edff; }
+    .row { align-items: flex-start; }
+    .row.ai .avatar { background: #e9e5ff; color: var(--accent); box-shadow: none; }
+    .row.user .avatar { display: none; }
+    .row.ai .bubble, .row.user .bubble { box-shadow: none; border: 0; border-radius: 18px; }
+    .row.ai .bubble { background: var(--panel); }
+    .row.user .bubble { background: #e9e5ff; color: #24204a; }
+    .bubble { font-size: 1rem; max-width: min(88%, 660px); }
+    .composer { padding: 12px 16px max(16px, env(safe-area-inset-bottom)); background: transparent; border: 0; box-shadow: none; backdrop-filter: none; }
+    .composer-inner { max-width: 760px; padding: 8px 8px 8px 18px; background: white; border-radius: 20px; box-shadow: 0 8px 32px #29214e10; }
+    .composer-inner:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px #5844e526; }
+    #text-input { min-width: 0; }
+    .composer-hud { max-width: 760px; margin: 9px auto 0; justify-content: space-between; gap: 8px; }
+    .composer-hud, .switch { font: 600 .8rem "Segoe UI", sans-serif; letter-spacing: normal; text-transform: none; }
+    .switch input { display: block; position: absolute; width: 1px; height: 1px; opacity: 0; }
+    .switch input:checked + .switch-track { background: var(--accent); box-shadow: none; }
+    .switch input:checked + .switch-track .switch-thumb { background: white; }
+    #mic-btn { background: #edeaff; color: var(--accent); }
+    #mic-btn[aria-pressed="true"] { background: #fde4ea; color: #a0163b; }
+    .icon-btn { border-radius: 13px; }
+    .modal, .field { background: white; color: var(--text); box-shadow: none; }
+    .voice { margin-top: 8px; }
+    .voice-wave i { background: #d9d4fa; }
+    .audio-note { display: block; margin-top: 7px; color: var(--muted); font-size: .85rem; }
+    @media (max-width: 480px) {
+        .topbar { gap: 6px; min-height: 56px; padding: 8px 12px; }
+        .top-btns { gap: 5px; }
+        .topbar .btn { padding: 8px; font-size: .78rem; }
+        .brand-logo { width: 28px; height: 28px; }
+        .voice { min-width: min(190px, 55vw); }
+    }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; scroll-behavior: auto !important; } }
 </style>
 </head>
 <body>
-<div class="bg-glow"></div>
-<div class="bg-grid"></div>
-<div class="bg-scan"></div>
-
 <header class="topbar">
     <div class="brand">
         <!--{{BRAND_LOGO}}-->
         <div>
-            <div class="brand-name">GYERT AI</div>
-            <div class="brand-tag">ИИ-ядро · экосистема Gyert</div>
+            <div class="brand-name">GyertAI</div>
         </div>
     </div>
     <div class="top-btns">
-        <button class="btn btn-clear" onclick="openAccount()">👤 Аккаунт</button>
-        <button class="btn btn-clear" onclick="clearChat()">🧹 Очистить</button>
-        <a class="btn btn-clear btn-help" href="https://t.me/skyp_t0n" target="_blank" rel="noopener">🆘 Support</a>
+        <button class="btn btn-clear" onclick="clearChat()">Новый чат</button>
+        <button class="btn btn-clear" onclick="openAccount()">Аккаунт</button>
+        <a class="btn btn-clear btn-help" href="https://t.me/skyp_t0n" target="_blank" rel="noopener">Поддержка</a>
     </div>
 </header>
 
 <main class="chat-area" id="chat-box">
-    <div class="chat-inner" id="chat-inner">
-        <div class="row ai">
-            <div class="avatar">AI</div>
-            <div class="bubble">Привет! Я GyertAI. Задайте любой вопрос текстом, нажмите <b>🎙</b> у поля ввода для голосового общения или нарисуйте картинку командой <b>/draw</b>.</div>
+    <section class="welcome" id="welcome">
+        <img class="welcome-logo" src="/logo.png" alt="" onerror="this.hidden=true">
+        <h1>Чем помочь?</h1>
+        <p>Напишите вопрос или задайте его голосом.</p>
+        <div class="suggestions">
+            <button class="btn btn-clear" onclick="preparePrompt('Как работает барометр Торричелли?')">Как работает барометр?</button>
+            <button class="btn btn-clear" onclick="preparePrompt('/draw ')">Создать изображение</button>
         </div>
-    </div>
+    </section>
+    <div class="chat-inner" id="chat-inner" role="log" aria-label="Диалог"></div>
 </main>
 
 <div class="composer">
+    <div class="composer-inner">
+        <input type="text" id="text-input" aria-label="Сообщение" placeholder="Напишите сообщение…" onkeydown="if(event.key==='Enter' && !event.isComposing) sendText()">
+        <button class="icon-btn" id="mic-btn" onclick="toggleVoice()" aria-label="Записать голосовое сообщение" aria-pressed="false" title="Записать голосовое сообщение">🎙</button>
+        <button class="icon-btn" onclick="sendText()" aria-label="Отправить">↑</button>
+    </div>
     <div class="composer-hud">
-        <span>● Система онлайн</span>
-        <span><b>/draw</b> описание — картинка</span>
-        <span><b>/help</b> — команды и поддержка</span>
         <label class="switch" title="Если включено, ответ приходит голосовым сообщением">
             <input type="checkbox" id="voice-toggle">
             <span class="switch-track"><span class="switch-thumb"></span></span>
             <span class="switch-label">Голосовые ответы</span>
         </label>
-        <span id="voice-status">🎙 Голосовой режим</span>
-    </div>
-    <div class="composer-inner">
-        <input type="text" id="text-input" placeholder="Напишите сообщение или команду /draw..." onkeypress="if(event.key==='Enter') sendText()">
-        <button class="icon-btn" id="mic-btn" onclick="toggleVoice()" title="Голосовое сообщение">🎙</button>
-        <button class="icon-btn" onclick="sendText()">➤</button>
-    </div>
-    <div class="authors">
-        GYERT ETC. · GYERT ECOSYSTEM · ПОДДЕРЖКА
-        <a href="https://t.me/skyp_t0n" target="_blank" rel="noopener">@skyp_t0n</a>
+        <span id="voice-status" role="status"></span>
     </div>
 </div>
 
@@ -471,6 +525,7 @@ HTML_TEMPLATE = """
     }
 
     function addMessage(text, sender, image) {
+        document.getElementById('welcome').hidden = true;
         const row = document.createElement('div');
         row.className = 'row ' + sender;
         const avatar = document.createElement('div');
@@ -491,6 +546,12 @@ HTML_TEMPLATE = """
         row.appendChild(bubble);
         chatInner.appendChild(row);
         scrollDown();
+        return bubble;
+    }
+
+    function preparePrompt(text) {
+        textInput.value = text;
+        textInput.focus();
     }
 
     function fmtTime(sec) {
@@ -502,13 +563,13 @@ HTML_TEMPLATE = """
 
     // Голосовой ответ: пузырь с кнопкой ▶, волной и расшифровкой текста.
     // Ничего не играет само — человек нажимает, как на голосовое в Telegram.
-    function renderVoice(audioUrl, text) {
+    function renderVoice(audioUrl, text, target = null) {
         const row = document.createElement('div');
         row.className = 'row ai';
         const avatar = document.createElement('div');
         avatar.className = 'avatar';
         avatar.innerText = 'AI';
-        const bubble = document.createElement('div');
+        const bubble = target || document.createElement('div');
         bubble.className = 'bubble';
 
         const player = document.createElement('div');
@@ -573,9 +634,12 @@ HTML_TEMPLATE = """
             paint();
         };
 
-        row.appendChild(avatar);
-        row.appendChild(bubble);
-        chatInner.appendChild(row);
+        if (!target) {
+            document.getElementById('welcome').hidden = true;
+            row.appendChild(avatar);
+            row.appendChild(bubble);
+            chatInner.appendChild(row);
+        }
         scrollDown();
     }
 
@@ -598,14 +662,23 @@ HTML_TEMPLATE = """
     }
 
     async function clearChat() {
+        if (isBusy || isRecording || textInput.disabled) return;
         const fd = new FormData();
         fd.append('session_id', sessionId);
-        await fetch('/api/clear', { method: 'POST', body: fd });
-        chatInner.innerHTML = '<div class="row ai"><div class="avatar">AI</div>'
-            + '<div class="bubble">Память диалога очищена. Готов к новой теме!</div></div>';
+        const response = await fetch('/api/clear', { method: 'POST', body: fd }).catch(() => null);
+        if (!response?.ok) {
+            setVoiceStatus('Не удалось начать новый чат. Попробуйте ещё раз.');
+            return;
+        }
+        activeVoiceAudio?.pause();
+        chatInner.replaceChildren();
+        document.getElementById('welcome').hidden = false;
+        setVoiceStatus('');
+        textInput.focus();
     }
 
     async function sendText() {
+        if (isBusy || isRecording || textInput.disabled) return;
         const text = textInput.value.trim();
         if (!text) return;
         textInput.value = '';
@@ -623,12 +696,15 @@ HTML_TEMPLATE = """
         fd.append('session_id', sessionId);
         fd.append('token', accToken);
         fd.append('voice', voiceToggle.checked ? '1' : '0');
+        fd.append('defer_audio', '1');
         try {
             const res = await fetch('/api/chat_text', { method: 'POST', body: fd });
             const data = await res.json();
             hideTyping();
             if (data.error) {
                 addMessage("Ошибка: " + data.error, 'ai');
+            } else if (data.audio_id) {
+                showPendingVoice(addMessage(data.reply, 'ai'), data.audio_id);
             } else if (data.audio_url) {
                 // Ползунок включён: ответ пришёл голосовым сообщением.
                 renderVoice(data.audio_url, data.reply);
@@ -657,9 +733,10 @@ HTML_TEMPLATE = """
     }
 
     async function toggleVoice() {
-        if (isBusy) return;
+        if (isBusy || textInput.disabled) return;
 
         if (!isRecording) {
+            isBusy = true;
             try {
                 mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
                 const mime = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
@@ -674,20 +751,28 @@ HTML_TEMPLATE = """
                 };
                 mediaRecorder.start();
                 isRecording = true;
-                micBtn.style.background = 'linear-gradient(135deg, #fb7185, #7f1d1d)';
-                setVoiceStatus('🎙 Слушаю… нажмите 🎙 ещё раз, чтобы отправить');
+                micBtn.setAttribute('aria-pressed', 'true');
+                micBtn.setAttribute('aria-label', 'Остановить запись и отправить');
+                setVoiceStatus('Слушаю… Нажмите ещё раз, чтобы отправить.');
             } catch (e) {
                 stopStream();
                 setVoiceStatus(e.name === 'NotFoundError'
                     ? 'Микрофон не найден. Подключите микрофон и повторите.'
                     : 'Не удалось включить микрофон. Проверьте разрешение в браузере и настройки устройства.');
+            } finally {
+                isBusy = false;
             }
         } else {
             isRecording = false;
             isBusy = true;
-            micBtn.style.background = '';
+            micBtn.setAttribute('aria-pressed', 'false');
+            micBtn.setAttribute('aria-label', 'Записать голосовое сообщение');
             setVoiceStatus('Готовлю ответ…');
-            try { mediaRecorder.stop(); } catch (e) {}
+            try { mediaRecorder.stop(); } catch (e) {
+                stopStream();
+                isBusy = false;
+                setVoiceStatus('Не удалось завершить запись. Попробуйте ещё раз.');
+            }
         }
     }
 
@@ -706,16 +791,13 @@ HTML_TEMPLATE = """
             }
             if (data.user_text) addMessage(data.user_text, 'user');
             if (data.audio_id) {
-                addMessage(data.reply, 'ai');
-                setVoiceStatus('Текст готов. Озвучиваю…');
-                const audioUrl = await waitForVoice(data.audio_id);
-                renderVoice(audioUrl, '');
+                showPendingVoice(addMessage(data.reply, 'ai'), data.audio_id);
             } else if (data.audio_url) {
                 renderVoice(data.audio_url, data.reply);
             } else {
                 addMessage(data.reply, 'ai');
             }
-            setVoiceStatus('🎙 Голосовой режим');
+            setVoiceStatus('');
         } catch (e) {
             setVoiceStatus('⚠️ ' + e.message);
         } finally {
@@ -723,8 +805,23 @@ HTML_TEMPLATE = """
         }
     }
 
+    async function showPendingVoice(bubble, audioId) {
+        const note = document.createElement('span');
+        note.className = 'audio-note';
+        note.setAttribute('role', 'status');
+        note.textContent = 'Готовлю озвучку…';
+        bubble.appendChild(note);
+        try {
+            const audioUrl = await waitForVoice(audioId);
+            note.remove();
+            if (bubble.isConnected) renderVoice(audioUrl, '', bubble);
+        } catch (e) {
+            note.textContent = e.message;
+        }
+    }
+
     async function waitForVoice(id) {
-        const deadline = Date.now() + 60000;
+        const deadline = Date.now() + 18000;
         while (Date.now() < deadline) {
             const response = await fetch('/api/voice/audio/' + id, { cache: 'no-store' });
             if (response.ok && response.status !== 202) return (await response.json()).audio_url;
@@ -938,8 +1035,9 @@ async def api_clear(session_id: str = Form("default")):
 
 @app.post("/api/chat_text")
 async def api_chat_text(
-    text: str = Form(...), session_id: str = Form("default"),
-    token: str = Form(""), voice: str = Form("0"),
+    background_tasks: BackgroundTasks,
+    text: str = Form(...), session_id: str = Form("default"), token: str = Form(""),
+    voice: str = Form("0"), defer_audio: str = Form("0"),
 ):
     identity = accounts.resolve_identity(accounts.username_by_token(token), session_id)
     allowed, left = accounts.consume_request(identity)
@@ -963,6 +1061,9 @@ async def api_chat_text(
         result = {"reply": reply, "left": left}
         # Ползунок голосовых ответов включён: ответ отдаём голосовым, без автоплея.
         if voice == "1":
+            if defer_audio == "1":
+                result["audio_id"] = schedule_voice_reply(background_tasks, reply)
+                return result
             audio_filename = f"{uuid.uuid4()}.mp3"
             await text_to_speech(reply, os.path.join("temp_audio", audio_filename))
             result["audio_url"] = f"/audio/{audio_filename}"
@@ -987,11 +1088,7 @@ async def api_voice(
             return JSONResponse(status_code=400, content={"error": "Речь не распознана. Попробуйте ещё раз."})
         reply = await ask_gyert(session_id, user_text)
         if defer_audio == "1":
-            audio_id = uuid.uuid4().hex
-            pending_path = os.path.join("temp_audio", f"{audio_id}.pending")
-            with open(pending_path, "x"):
-                pass
-            background_tasks.add_task(synthesize_voice_reply, audio_id, reply)
+            audio_id = schedule_voice_reply(background_tasks, reply)
             return {"user_text": user_text, "reply": reply, "audio_id": audio_id, "left": left}
         audio_filename = f"{uuid.uuid4()}.mp3"
         await text_to_speech(reply, os.path.join("temp_audio", audio_filename))
@@ -1006,11 +1103,19 @@ async def api_voice(
         if os.path.exists(temp_in): os.remove(temp_in)
 
 
+def schedule_voice_reply(background_tasks: BackgroundTasks, reply: str) -> str:
+    audio_id = uuid.uuid4().hex
+    with open(os.path.join("temp_audio", f"{audio_id}.pending"), "x"):
+        pass
+    background_tasks.add_task(synthesize_voice_reply, audio_id, reply)
+    return audio_id
+
+
 async def synthesize_voice_reply(audio_id: str, reply: str):
     base = os.path.join("temp_audio", audio_id)
     temporary_path = f"{base}.working"
     try:
-        await text_to_speech(reply, temporary_path)
+        await text_to_speech_web(reply, temporary_path)
         os.replace(temporary_path, f"{base}.mp3")
     except Exception:
         if os.path.exists(temporary_path):
