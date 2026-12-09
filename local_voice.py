@@ -1,6 +1,7 @@
 """Local Russian male speech. Piper runs as a separate process."""
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -51,9 +52,6 @@ def warm_local_voice():
 def synthesize_local(text: str, output_path: str):
     import lameenc
 
-    piper = shutil.which("piper", path=str(Path(sys.executable).parent)) or shutil.which("piper")
-    if piper is None:
-        raise RuntimeError("Piper is unavailable")
     destination = Path(output_path).resolve()
     with _voice_lock, tempfile.TemporaryDirectory() as work:
         model = _voice_model()
@@ -61,8 +59,9 @@ def synthesize_local(text: str, output_path: str):
         wav_path = Path(work) / "speech.wav"
         input_path.write_text(text, encoding="utf-8")
         subprocess.run(
-            [piper, "-m", str(model), "-i", str(input_path), "-f", str(wav_path), "--length-scale", "1.08"],
-            check=True, timeout=18, capture_output=True,
+            [sys.executable, str(Path(__file__).resolve()), str(model), str(input_path), str(wav_path)],
+            check=True, timeout=28, capture_output=True,
+            env=dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1"),
         )
         with wave.open(str(wav_path), "rb") as audio:
             encoder = lameenc.Encoder()
@@ -74,3 +73,26 @@ def synthesize_local(text: str, output_path: str):
         if len(mp3) < 1000:
             raise RuntimeError("Piper returned no audio")
         destination.write_bytes(mp3)
+
+
+def _render_wav(model_path: str, input_path: str, output_path: str):
+    import onnxruntime
+    from piper import PiperVoice, SynthesisConfig
+    from piper.config import PiperConfig
+
+    options = onnxruntime.SessionOptions()
+    options.intra_op_num_threads = 1
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    session = onnxruntime.InferenceSession(
+        model_path, sess_options=options, providers=["CPUExecutionProvider"],
+    )
+    config = PiperConfig.from_dict(json.loads(Path(model_path + ".json").read_text(encoding="utf-8")))
+    voice = PiperVoice(session=session, config=config)
+    with wave.open(output_path, "wb") as target:
+        voice.synthesize_wav(Path(input_path).read_text(encoding="utf-8"), target,
+                             syn_config=SynthesisConfig(length_scale=1.08))
+
+
+if __name__ == "__main__":
+    _render_wav(*sys.argv[1:])

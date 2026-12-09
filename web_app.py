@@ -892,7 +892,7 @@ HTML_TEMPLATE = """
     }
 
     async function waitForVoice(id) {
-        const deadline = Date.now() + 18000;
+        const deadline = Date.now() + 45000;
         while (Date.now() < deadline) {
             const response = await fetch('/api/voice/audio/' + id, { cache: 'no-store' });
             if (response.ok && response.status !== 202) return (await response.json()).audio_url;
