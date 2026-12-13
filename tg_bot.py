@@ -20,6 +20,7 @@ from ai_core import (
     logo_path,
 )
 import accounts
+import voice_library
 
 load_dotenv(encoding="utf-8-sig")
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
@@ -514,6 +515,11 @@ async def cmd_analyze(message: types.Message):
             await message.answer("Речь не распознана.")
             return
         summary = await analyze_transcript(transcript)
+        sender = message.from_user
+        if sender and message.chat.type == "private":
+            username = accounts.normalize_username(sender.username or "")
+            if accounts.has_account(username) and accounts.chat_id_of(username) == str(sender.id):
+                voice_library.save(f"user:{username}", transcript, summary)
         await message.answer("Разбор голосового\n\n" + summary)
         for offset in range(0, len(transcript), 3500):
             await message.answer("Расшифровка\n\n" + transcript[offset:offset + 3500])

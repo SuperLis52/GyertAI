@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 
 load_dotenv(encoding="utf-8-sig")
 
-DB_PATH = "gyert_memory.db"
+DB_PATH = os.environ.get("GYERT_DB_PATH", "gyert_memory.db")
 
 FREE_DAILY_LIMIT = 20            # бесплатных запросов в день
 CODE_TTL = 10 * 60               # сколько живёт 6-значный код подтверждения
@@ -151,7 +151,9 @@ def link_telegram(username: str, chat_id: str):
         return
     conn.execute(
         "INSERT INTO users (username, chat_id, created_at) VALUES (?, ?, ?) "
-        "ON CONFLICT(username) DO UPDATE SET chat_id=excluded.chat_id",
+        "ON CONFLICT(username) DO UPDATE SET chat_id=excluded.chat_id "
+        "WHERE users.password_hash IS NULL OR users.chat_id=excluded.chat_id "
+        "OR (users.chat_id IS NULL AND users.verify_chat_id=excluded.chat_id)",
         (username, str(chat_id), _now()),
     )
     conn.commit()
@@ -189,7 +191,9 @@ def link_verify_chat(username: str, chat_id: str):
         return
     conn.execute(
         "INSERT INTO users (username, verify_chat_id, created_at) VALUES (?, ?, ?) "
-        "ON CONFLICT(username) DO UPDATE SET verify_chat_id=excluded.verify_chat_id",
+        "ON CONFLICT(username) DO UPDATE SET verify_chat_id=excluded.verify_chat_id "
+        "WHERE users.password_hash IS NULL OR users.verify_chat_id=excluded.verify_chat_id "
+        "OR (users.verify_chat_id IS NULL AND users.chat_id=excluded.verify_chat_id)",
         (username, str(chat_id), _now()),
     )
     conn.commit()

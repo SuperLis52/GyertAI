@@ -18,6 +18,8 @@ from ai_core import (
     logo_path,
 )
 import accounts
+import voice_library
+from ai_core import AUDIO_ACTIONS
 
 app = FastAPI(title="GyertAI — Web & Station OS")
 os.makedirs("temp_audio", exist_ok=True)
@@ -437,6 +439,7 @@ HTML_TEMPLATE = """
             <option value="standard">Обычный</option><option value="casual">Неформальный</option><option value="brief">Коротко</option>
         </select>
         <button class="btn btn-clear" type="button" onclick="document.getElementById('analysis-file').click()">Разобрать аудио</button>
+        <button class="btn btn-clear" type="button" onclick="showAnalysisHistory()">История разборов</button>
         <input type="file" id="analysis-file" accept="audio/*,.ogg,.webm,.m4a" hidden onchange="analyzeFile(this)">
     </div>
     <div class="composer-inner">
@@ -865,6 +868,8 @@ HTML_TEMPLATE = """
                 showPendingVoice(addMessage(data.reply, 'ai'), data.audio_id);
             } else if (data.audio_url) {
                 renderVoice(data.audio_url, data.reply);
+            } else if (mode === 'analyze') {
+                showAnalysis(data.user_text, data.reply, data.analysis_id, false);
             } else {
                 addMessage(data.reply, 'ai');
             }
@@ -873,6 +878,61 @@ HTML_TEMPLATE = """
             setVoiceStatus('⚠️ ' + e.message);
         } finally {
             isBusy = false;
+        }
+    }
+
+    async function analysisRequest(path, fields) {
+        const form = new URLSearchParams({token: accToken, session_id: sessionId, ...fields});
+        const response = await fetch('/api/analyses/' + path, {method: 'POST', body: form});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error);
+        return data;
+    }
+
+    function showAnalysis(transcript, summary, id, showTranscript) {
+        const bubble = addMessage(summary, 'ai');
+        if (showTranscript) {
+            const details = document.createElement('details');
+            const title = document.createElement('summary');
+            title.textContent = 'Расшифровка';
+            const copy = document.createElement('p');
+            copy.textContent = transcript;
+            details.append(title, copy);
+            bubble.appendChild(details);
+        }
+        const options = [['plan', 'Сделать план'], ['message', 'Черновик сообщения'], ['tasks', 'Чек-лист']];
+        if (id) options.push(['delete', 'Удалить из истории']);
+        for (const [action, label] of options) {
+            const button = document.createElement('button');
+            button.className = 'btn btn-clear copy-answer';
+            button.textContent = label;
+            button.onclick = async () => {
+                button.disabled = true;
+                try {
+                    if (action === 'delete') {
+                        await analysisRequest('delete', {id});
+                        bubble.parentElement.remove();
+                    } else {
+                        const result = await analysisRequest('continue', {action, id: id || '', transcript: id ? '' : transcript});
+                        addMessage(result.reply, 'ai');
+                    }
+                } catch (error) {
+                    setVoiceStatus(error.message);
+                } finally {
+                    button.disabled = false;
+                }
+            };
+            bubble.appendChild(button);
+        }
+    }
+
+    async function showAnalysisHistory() {
+        try {
+            const data = await analysisRequest('list', {});
+            if (!data.items.length) setVoiceStatus('Сохранённых разборов пока нет.');
+            for (const item of data.items.slice().reverse()) showAnalysis(item.transcript, item.summary, item.id, true);
+        } catch (error) {
+            setVoiceStatus(error.message);
         }
     }
 
@@ -1099,6 +1159,12 @@ async def index(): return _render_page(False)
 @app.get("/app", response_class=HTMLResponse)
 async def mini_app(): return _render_page(True)
 
+
+@app.get("/api/image-provider")
+async def api_image_provider():
+    configured = bool(os.environ.get("CLOUDFLARE_API_TOKEN") and os.environ.get("CLOUDFLARE_ACCOUNT_ID"))
+    return {"provider": "cloudflare-flux" if configured else "pollinations", "flux_configured": configured}
+
 @app.post("/api/clear")
 async def api_clear(session_id: str = Form("default")):
     clear_history(session_id)
@@ -1173,7 +1239,9 @@ async def api_voice(
         if not user_text.strip():
             return JSONResponse(status_code=400, content={"error": "Речь не распознана. Попробуйте ещё раз."})
         if mode == "analyze":
-            return {"user_text": user_text, "reply": await analyze_transcript(user_text), "left": left}
+            summary = await analyze_transcript(user_text)
+            key = voice_library.save(identity, user_text, summary) if identity.startswith("user:") else None
+            return {"user_text": user_text, "reply": summary, "left": left, "analysis_id": key}
         reply = await ask_gyert(session_id, user_text, style)
         if defer_audio == "1":
             audio_id = schedule_voice_reply(background_tasks, reply)
@@ -1189,6 +1257,32 @@ async def api_voice(
     except Exception as e: return JSONResponse(status_code=500, content={"error": str(e)})
     finally:
         if os.path.exists(temp_in): os.remove(temp_in)
+
+
+@app.post("/api/analyses/{operation}")
+async def api_analyses(operation: str, token: str = Form(""), session_id: str = Form("default"),
+                       id: str = Form(""), transcript: str = Form(""), action: str = Form("")):
+    identity = accounts.resolve_identity(accounts.username_by_token(token), session_id)
+    if operation in {"list", "delete"} or id:
+        if not identity.startswith("user:"):
+            return JSONResponse(status_code=401, content={"error": "Войдите в аккаунт для доступа к истории разборов."})
+        if operation == "list":
+            return {"items": voice_library.list_recent(identity)}
+        if operation == "delete":
+            if voice_library.delete(identity, id):
+                return {"ok": True}
+            return JSONResponse(status_code=404, content={"error": "Разбор не найден."})
+        if id:
+            transcript = next((row["transcript"] for row in voice_library.list_recent(identity) if row["id"] == id), "")
+    if operation != "continue" or action not in AUDIO_ACTIONS or not transcript.strip():
+        return JSONResponse(status_code=400, content={"error": "Введите запись и выберите действие."})
+    allowed, left = accounts.consume_request(identity)
+    if not allowed:
+        return JSONResponse(status_code=429, content={"error": limit_message()})
+    try:
+        return {"reply": await analyze_transcript(transcript[:24000], action), "left": left}
+    except Exception:
+        return JSONResponse(status_code=502, content={"error": "Не удалось продолжить разбор. Попробуйте ещё раз."})
 
 
 def schedule_voice_reply(background_tasks: BackgroundTasks, reply: str) -> str:
@@ -1254,7 +1348,7 @@ async def api_app_auth(request: Request):
     if not username:
         return {"ok": False, "error": "no_username"}
     accounts.link_telegram(username, user.get("id") or "")
-    registered = accounts.has_account(username)
+    registered = accounts.has_account(username) and accounts.chat_id_of(username) == str(user.get("id"))
     return {
         "ok": True,
         "username": username,

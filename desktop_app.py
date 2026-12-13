@@ -4,7 +4,7 @@ import json
 import base64
 import io
 from pathlib import Path
-from tkinter import filedialog
+from tkinter import filedialog, simpledialog
 
 DATA_DIR = Path(os.environ.get("GYERT_DESKTOP_DATA_DIR") or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "GyertAI")
 SETTINGS_FILE = DATA_DIR / "settings.json"
@@ -168,6 +168,8 @@ class GyertDesktopApp(ctk.CTk):
                                   fg_color=C_PANEL_3, button_color=C_PANEL_3, text_color=C_TEXT)
         styles.set(self.style)
         styles.pack(side="left", padx=(8, 0))
+        ctk.CTkButton(buttons, text="История", width=67, command=self.open_analysis_history,
+                      fg_color=C_PANEL_3, text_color=C_TEXT).pack(side="left", padx=(8, 0))
 
         # Тонкая светящаяся линия под шапкой — как на сайте
         ctk.CTkFrame(bar, height=1, fg_color=C_LINE).grid(row=1, column=0, sticky="ew")
@@ -467,6 +469,60 @@ class GyertDesktopApp(ctk.CTk):
             self.set_status("thinking", "Расшифровываю и разбираю аудио…")
             threading.Thread(target=self.process_voice_pipeline, args=(filename, "analyze"), daemon=True).start()
 
+    def open_analysis_history(self):
+        if self.is_busy or self.is_recording:
+            return
+        login = password = None
+        if not self.client.token:
+            login = simpledialog.askstring("GyertAI", "Логин аккаунта GyertAI", parent=self)
+            if not login:
+                return
+            password = simpledialog.askstring("GyertAI", "Пароль", show="*", parent=self)
+            if not password:
+                return
+        self._analysis_worker(self._load_analyses, login, password)
+
+    def _analysis_worker(self, operation, *args):
+        if self.is_busy or self.is_recording:
+            return
+        self.is_busy = True
+        self.set_status("thinking")
+
+        def run():
+            try:
+                operation(*args)
+            except Exception as error:
+                self._ui(self._add_bubble, str(error), "ai")
+            finally:
+                self._ui(self.set_status, "idle")
+                self._ui(self._finish_voice)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _load_analyses(self, login, password):
+        if login:
+            self.client.login(login, password)
+        items = self.client.analyses("list")["items"]
+        if not items:
+            self._ui(self._add_bubble, "Сохранённых разборов пока нет.", "ai")
+        for item in reversed(items):
+            self._ui(self._add_analysis, item["transcript"], item["summary"], item["id"])
+
+    def _add_analysis(self, transcript, summary, key=None):
+        self._add_bubble(summary, "ai")
+        toolbar = ctk.CTkFrame(self.chat_area, fg_color="transparent")
+        toolbar.grid(row=self._row_index, column=0, sticky="w", pady=(0, 10))
+        self._row_index += 1
+        for action, title in (("plan", "План"), ("message", "Черновик"), ("tasks", "Чек-лист")):
+            ctk.CTkButton(toolbar, text=title, width=76, command=lambda selected=action:
+                          self._analysis_worker(self._continue_analysis, selected, transcript, key)).pack(side="left", padx=3)
+        ctk.CTkButton(toolbar, text="Расшифровка", width=100,
+                      command=lambda: self._add_bubble(transcript, "user")).pack(side="left", padx=3)
+
+    def _continue_analysis(self, action, transcript, key):
+        result = self.client.analyses("continue", action=action, id=key or "",
+                                      transcript="" if key else transcript, session_id=self.session_id)
+        self._ui(self._add_bubble, result["reply"], "ai")
+
     def on_send_text(self):
         if self.is_busy or self.is_recording:
             return
@@ -530,7 +586,10 @@ class GyertDesktopApp(ctk.CTk):
             result = self.client.voice(wav_path, self.session_id, STYLES[self.style], mode)
             if result.get("user_text"):
                 self._ui(self._add_bubble, result["user_text"], "user")
-            self._show_result(result)
+            if mode == "analyze":
+                self._ui(self._add_analysis, result["user_text"], result["reply"], result.get("analysis_id"))
+            else:
+                self._show_result(result)
         except Exception as e:
             self._ui(self._add_bubble, f"Не удалось обработать аудио: {e}", "ai")
         finally:

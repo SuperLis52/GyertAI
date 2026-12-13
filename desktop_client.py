@@ -12,6 +12,19 @@ class DesktopClient:
     def __init__(self):
         self.base = os.environ.get("GYERT_SERVER_URL", "https://gyertai.onrender.com").rstrip("/") + "/"
         self.http = requests.Session()
+        self.token = ""
+
+    def login(self, login, password):
+        response = self.http.post(urljoin(self.base, "api/account/login"),
+                                  json={"login": login, "password": password}, timeout=30)
+        response.raise_for_status()
+        data = response.json()
+        if not data.get("ok"):
+            raise RuntimeError(data.get("error", "Не удалось войти."))
+        self.token = data["token"]
+
+    def analyses(self, operation, **fields):
+        return self._post(f"api/analyses/{operation}", {"token": self.token, **fields})
 
     def _post(self, path, data, files=None):
         response = self.http.post(urljoin(self.base, path), data=data, files=files, timeout=(10, 140))
@@ -26,7 +39,7 @@ class DesktopClient:
     def chat(self, text, session_id, style, voice):
         return self._post("api/chat_text", {
             "text": text, "session_id": session_id, "style": style,
-            "voice": "1" if voice else "0", "defer_audio": "1",
+            "voice": "1" if voice else "0", "defer_audio": "1", "token": self.token,
         })
 
     def voice(self, path, session_id, style, mode):
@@ -35,7 +48,7 @@ class DesktopClient:
             raise RuntimeError("Выберите аудио до 20 МБ.")
         with file.open("rb") as stream:
             return self._post("api/voice", {
-                "session_id": session_id, "style": style, "mode": mode, "defer_audio": "1",
+                "session_id": session_id, "style": style, "mode": mode, "defer_audio": "1", "token": self.token,
             }, {"file": (file.name, stream)})
 
     def audio(self, result, destination):
