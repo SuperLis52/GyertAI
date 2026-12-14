@@ -5,6 +5,7 @@ import asyncio
 from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, Request
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from groq import RateLimitError
 from starlette.background import BackgroundTask
 from ai_core import (
     ask_gyert,
@@ -404,7 +405,12 @@ HTML_TEMPLATE = """
     .chat-settings .btn, .chat-settings select { padding: 6px 9px; font-size: .79rem; }
     .chat-settings select { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 9px; }
     .copy-answer { display: block; margin-top: 8px; font-size: .77rem; padding: 4px 8px; }
+    .copy-answer[hidden] { display: none; }
     .source-task { white-space: normal; max-width: 100%; text-align: left; }
+    .photo-actions, .task-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 9px; }
+    .photo-actions button { padding: 6px 10px; white-space: normal; }
+    .task-editor input[type="text"] { flex: 1 1 130px; min-width: 0; max-width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); }
+    .task-editor input[type="checkbox"]:checked + input { text-decoration: line-through; color: var(--muted); }
     .photo-attachment { max-width: 760px; margin: 0 auto 8px; color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
     .quiz { margin-top: 14px; white-space: normal; }
     .quiz fieldset { border: 1px solid var(--border); border-radius: 12px; padding: 10px; margin: 12px 0; min-width: 0; }
@@ -483,12 +489,12 @@ HTML_TEMPLATE = """
     <section class="welcome" id="welcome">
         <img class="welcome-logo" src="/logo.png" alt="" onerror="this.hidden=true">
         <h1>Чем помочь?</h1>
-        <p>Напишите вопрос, прикрепите фото или разберите голосовую запись.</p>
+        <p>Обсудите идею, разберите материал или превратите голосовую запись в план действий.</p>
         <div class="suggestions">
-            <button class="btn btn-clear" onclick="choosePhoto('photo')">Решить пример по фото</button>
-            <button class="btn btn-clear" onclick="choosePhoto('study')">Тест по конспекту</button>
-            <button class="btn btn-clear" onclick="document.getElementById('analysis-file').click()">Выделить задачи из аудио</button>
-            <button class="btn btn-clear" onclick="preparePrompt('Объясни, как работает солнечная батарея')">Объяснить сложную тему</button>
+            <button class="btn btn-clear" onclick="preparePrompt('Помоги мне продумать идею. Сначала задай несколько уточняющих вопросов.')">Продумать идею</button>
+            <button class="btn btn-clear" onclick="choosePhoto('photo')">Разобрать фото</button>
+            <button class="btn btn-clear" onclick="document.getElementById('analysis-file').click()">Задачи из аудио</button>
+            <button class="btn btn-clear" onclick="choosePhoto('study')">Проверить знания</button>
         </div>
     </section>
     <div class="chat-inner" id="chat-inner" role="log" aria-label="Диалог"></div>
@@ -522,6 +528,7 @@ HTML_TEMPLATE = """
             <div class="attachment-options">
                 <button class="btn btn-clear" type="button" onclick="openCamera()">Сделать фото</button>
                 <button class="btn btn-clear" type="button" onclick="choosePhoto('photo')">Из галереи</button>
+                <button class="btn btn-clear" type="button" onclick="choosePhoto('hint')">Подсказка по фото</button>
                 <button class="btn btn-clear" type="button" onclick="chooseFile()">Прикрепить файл</button>
                 <button class="btn btn-clear" type="button" onclick="document.getElementById('attachment-menu').open = false; document.getElementById('analysis-file').click()">Разобрать аудио</button>
             </div>
@@ -896,8 +903,8 @@ HTML_TEMPLATE = """
         pending.hidden = false;
         pending.onclick = () => viewPhoto(photo.url, photo.file.name);
         document.getElementById('pending-photo').src = photo.url;
-        document.getElementById('photo-label').textContent =
-            (photo.mode === 'study' ? 'Тест по конспекту' : 'Фото') + ' · 1 файл · ' + file.name;
+        const label = {study: 'Проверка знаний', hint: 'Подсказка', photo: 'Фото'};
+        document.getElementById('photo-label').textContent = label[photo.mode] + ' · 1 файл · ' + file.name;
         document.getElementById('photo-attachment').hidden = false;
         textInput.placeholder = photo.mode === 'study' ? 'Тема теста, если нужно…' : 'Что нужно сделать с фото?';
         setVoiceStatus('');
@@ -961,7 +968,7 @@ HTML_TEMPLATE = """
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    function renderQuiz(bubble, questions) {
+    function renderQuiz(bubble, questions, source) {
         const form = document.createElement('form');
         form.className = 'quiz';
         const feedback = [];
@@ -992,36 +999,102 @@ HTML_TEMPLATE = """
         check.textContent = 'Проверить ответы';
         const score = document.createElement('p');
         score.setAttribute('role', 'status');
-        form.append(check, score);
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'btn btn-clear copy-answer';
+        retry.textContent = 'Повторить ошибки';
+        retry.hidden = true;
+        let missed = [];
+        retry.onclick = async () => {
+            if (!missed.length || isBusy || isRecording || textInput.disabled) return;
+            retry.disabled = true;
+            const prompt = 'Составь новые вопросы только по темам этих ошибок. Старые вопросы не повторяй. ' +
+                missed.map(item => item.question + ' — ' + item.explanation).join(' ').slice(0, 1750);
+            await runPhotoAction(source, prompt, 'study', '', questions);
+            retry.disabled = false;
+        };
+        form.append(check, score, retry);
         form.onsubmit = event => {
             event.preventDefault();
             const answers = new FormData(form);
             let points = 0;
+            missed = [];
             questions.forEach((item, index) => {
                 const correct = Number(answers.get('question-' + index)) === item.correct;
                 if (correct) points++;
+                else missed.push(item);
                 feedback[index].textContent = (correct ? 'Верно. ' : 'Ответ: ' + item.choices[item.correct] + '. ') + item.explanation;
                 feedback[index].hidden = false;
             });
             score.textContent = 'Результат: ' + points + ' из ' + questions.length;
+            retry.hidden = !missed.length;
         };
         bubble.appendChild(form);
     }
 
-    async function sendPhoto(prompt) {
-        const selected = photo;
+    async function requestPhoto(selected, prompt, mode, previousHint = '') {
         const fd = new FormData();
         fd.append('file', selected.file);
         fd.append('text', prompt);
-        fd.append('mode', selected.mode);
+        fd.append('mode', mode);
+        if (previousHint) fd.append('previous_hint', previousHint);
         fd.append('session_id', sessionId);
         fd.append('token', accToken);
+        const response = await fetch('/api/photo', {method: 'POST', body: fd});
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error);
+        return result;
+    }
+
+    function renderPhotoResult(selected, prompt, mode, result) {
+        const bubble = addMessage(result.reply, 'ai');
+        if (result.questions?.length) renderQuiz(bubble, result.questions, selected);
+        if (mode === 'study') return;
+        const actions = document.createElement('div');
+        actions.className = 'photo-actions';
+        const choices = mode === 'hint'
+            ? [['hint', 'Следующая подсказка'], ['photo', 'Показать полный разбор']]
+            : [['hint', 'Дай подсказку']];
+        for (const [next, label] of choices) {
+            const button = document.createElement('button');
+            button.className = 'btn btn-clear';
+            button.textContent = label;
+            button.onclick = () => runPhotoAction(selected, prompt, next, next === 'hint' && mode === 'hint' ? result.reply : '');
+            actions.appendChild(button);
+        }
+        bubble.appendChild(actions);
+    }
+
+    async function runPhotoAction(selected, prompt, mode, previousHint = '', previousQuestions = []) {
+        if (isBusy || isRecording || textInput.disabled) return;
+        setInputEnabled(false);
+        setVoiceStatus('Готовлю ответ…');
+        try {
+            const result = await requestPhoto(selected, prompt, mode, previousHint.slice(0, 1800));
+            if (previousQuestions.length) {
+                const normalize = value => value.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+                const old = new Set(previousQuestions.map(item => normalize(item.question)));
+                result.questions = (result.questions || []).filter(item => !old.has(normalize(item.question)));
+                if (!result.questions.length) {
+                    setVoiceStatus('Не получилось составить новые вопросы. Попробуй ещё раз.');
+                    return;
+                }
+            }
+            renderPhotoResult(selected, prompt, mode, result);
+            setVoiceStatus('');
+        } catch (error) {
+            setVoiceStatus(error.message);
+        } finally {
+            setInputEnabled(true);
+        }
+    }
+
+    async function sendPhoto(prompt) {
+        const selected = photo;
         setInputEnabled(false);
         setVoiceStatus('Разбираю фото…');
         try {
-            const response = await fetch('/api/photo', {method: 'POST', body: fd});
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.error);
+            const result = await requestPhoto(selected, prompt, selected.mode);
             const attachment = addMessage((selected.mode === 'study' ? 'Тест по конспекту' : 'Фото') +
                 ' · ' + selected.file.name + (prompt ? ' — ' + prompt : ''), 'user');
             const url = URL.createObjectURL(selected.file);
@@ -1035,8 +1108,7 @@ HTML_TEMPLATE = """
             preview.appendChild(thumbnail);
             preview.onclick = () => viewPhoto(url, selected.file.name);
             attachment.prepend(preview);
-            const bubble = addMessage(result.reply, 'ai');
-            if (result.questions?.length) renderQuiz(bubble, result.questions);
+            renderPhotoResult(selected, prompt, selected.mode, result);
             clearPhoto();
             textInput.value = '';
             setVoiceStatus('');
@@ -1186,7 +1258,9 @@ HTML_TEMPLATE = """
         if (isBusy || isRecording || textInput.disabled) return;
         const fd = new FormData();
         fd.append('session_id', sessionId);
+        setInputEnabled(false);
         const response = await fetch('/api/clear', { method: 'POST', body: fd }).catch(() => null);
+        setInputEnabled(true);
         if (!response?.ok) {
             setVoiceStatus('Не удалось начать новый чат. Попробуйте ещё раз.');
             return;
@@ -1439,6 +1513,17 @@ HTML_TEMPLATE = """
         caption.textContent = 'Задачи с фрагментами записи';
         bubble.append(caption, player);
         for (const item of tasks) {
+            const editor = document.createElement('div');
+            editor.className = 'task-editor';
+            const done = document.createElement('input');
+            done.type = 'checkbox';
+            done.setAttribute('aria-label', 'Отметить выполнение: ' + item.title);
+            const title = document.createElement('input');
+            title.type = 'text';
+            title.maxLength = 500;
+            title.value = item.title;
+            title.setAttribute('aria-label', 'Задача и срок');
+            editor.append(done, title);
             const button = document.createElement('button');
             button.className = 'btn btn-clear copy-answer source-task';
             button.textContent = '▶ ' + fmtTime(item.start) + ' · ' + item.title;
@@ -1462,7 +1547,8 @@ HTML_TEMPLATE = """
                     setVoiceStatus('Не удалось воспроизвести фрагмент. Попробуйте открыть запись в другом браузере.');
                 }
             };
-            bubble.appendChild(button);
+            editor.appendChild(button);
+            bubble.appendChild(editor);
         }
     }
 
@@ -1795,8 +1881,8 @@ async def api_chat_text(
 
 @app.post("/api/photo")
 async def api_photo(file: UploadFile = File(...), text: str = Form(""), mode: str = Form("photo"),
-                    token: str = Form(""), session_id: str = Form("default")):
-    if mode not in {"photo", "study"} or len(text) > 2000:
+                    token: str = Form(""), session_id: str = Form("default"), previous_hint: str = Form("")):
+    if mode not in {"photo", "study", "hint"} or len(text) > 2000 or len(previous_hint) > 1800:
         return JSONResponse(status_code=400, content={"error": "Выберите режим и запрос до 2000 символов."})
     raw = await file.read(MAX_IMAGE_BYTES + 1)
     if len(raw) > MAX_IMAGE_BYTES:
@@ -1812,8 +1898,10 @@ async def api_photo(file: UploadFile = File(...), text: str = Form(""), mode: st
     prompt = text.strip() or ("Разбери этот конспект и подготовь тест." if mode == "study"
                               else "Объясни, что на фото, и разбери задачу, если она есть.")
     try:
-        result = await asyncio.to_thread(analyze_image, photo_url, prompt, mode)
+        result = await asyncio.to_thread(analyze_image, photo_url, prompt, mode, previous_hint if mode == "hint" else "")
         return {**result, "left": left}
+    except RateLimitError:
+        return JSONResponse(status_code=429, content={"error": "Модель разбора фото сейчас перегружена. Попробуйте чуть позже."})
     except Exception as error:
         print(f"[PHOTO] {type(error).__name__}")
         return JSONResponse(status_code=502, content={"error": "Не удалось разобрать фото. Попробуйте ещё раз."})
