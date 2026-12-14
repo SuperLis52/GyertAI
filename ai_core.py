@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 
 from dotenv import load_dotenv
-from groq import Groq, RateLimitError
+from groq import AsyncGroq, Groq, RateLimitError
 import edge_tts
 from local_voice import synthesize_local
 
@@ -424,7 +424,33 @@ async def analyze_transcript(transcript: str, action: str = "summary") -> str:
     return _clean(await asyncio.to_thread(_chat, messages, max_tokens=550)) or "Не удалось выделить главные мысли."
 
 
-async def ask_gyert(session_id: str, user_text: str, style: str = "standard", *, context: list | None = None, spoken: bool = False) -> str:
+async def stream_model(history, emit):
+    parts = []
+    pending = ""
+    hidden = False
+    async with AsyncGroq(api_key=GROQ_API_KEY, timeout=60, max_retries=1) as client:
+        stream = await client.chat.completions.create(
+            model=CURRENT_MODEL, messages=history, temperature=0.7,
+            max_tokens=MAX_OUTPUT_TOKENS, stream=True,
+        )
+        async for chunk in stream:
+            if not chunk.choices:
+                continue
+            piece = chunk.choices[0].delta.content or ""
+            parts.append(piece)
+            if hidden:
+                continue
+            pending += piece
+            if "[[" in pending:
+                pending = pending.split("[[", 1)[0]
+                hidden = True
+            if pending and not pending.endswith("["):
+                await emit(pending)
+                pending = ""
+    return "".join(parts)
+
+
+async def ask_gyert(session_id: str, user_text: str, style: str = "standard", *, context: list | None = None, spoken: bool = False, emit=None) -> str:
     """Отвечает: сам решает, нужен ли поиск в интернете, и запоминает важные факты."""
     if is_conference_command(user_text):
         return CONFERENCE_SPEECH
@@ -447,8 +473,12 @@ async def ask_gyert(session_id: str, user_text: str, style: str = "standard", *,
 
     loop = asyncio.get_event_loop()
     explicit_search = user_text.strip().lower().startswith("/search ")
-    reply = ("[[SEARCH: " + user_text.strip()[8:250] + "]]" if explicit_search
-             else await loop.run_in_executor(None, _chat, history))
+    if explicit_search:
+        reply = "[[SEARCH: " + user_text.strip()[8:250] + "]]"
+    elif emit:
+        reply = await stream_model(history, emit)
+    else:
+        reply = await loop.run_in_executor(None, _chat, history)
     sources = []
 
     # Модель сама просит поиск, когда своих знаний не хватает: ищем и отвечаем заново.

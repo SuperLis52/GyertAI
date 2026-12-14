@@ -28,6 +28,7 @@ def _database():
         conn.execute("""CREATE TABLE IF NOT EXISTS preferences (
             owner TEXT PRIMARY KEY, nickname TEXT, avatar TEXT, style TEXT, theme TEXT, memory TEXT
         )""")
+        conn.execute("CREATE TABLE IF NOT EXISTS chat_projects (scope TEXT PRIMARY KEY, project TEXT NOT NULL)")
         with conn:
             yield conn
     finally:
@@ -79,7 +80,10 @@ def model_context(owner):
             "SELECT user_text,reply,CASE WHEN media_type='text/plain' "
             + ("THEN substr(convert_from(media, 'UTF8'),1,4000) " if storage.POSTGRES
                else "THEN substr(CAST(media AS TEXT),1,4000) ") + "END AS text_file "
-            "FROM shared_turns WHERE owner=? ORDER BY seq DESC LIMIT 8", (owner,),
+            "FROM shared_turns WHERE owner=? OR owner IN ("
+            "SELECT b.scope FROM conversations a JOIN chat_projects x ON x.scope=a.scope "
+            "JOIN conversations b ON b.owner=a.owner JOIN chat_projects y ON y.scope=b.scope "
+            "WHERE a.scope=? AND x.project=y.project) ORDER BY seq DESC LIMIT 8", (owner,owner),
         ).fetchall()
     context = []
     for row in reversed(rows):
@@ -122,19 +126,23 @@ def manage(owner, action, chat="", title="", query=""):
             db.execute("UPDATE conversations SET title=? WHERE owner=? AND chat=?", (title, owner, chat))
         elif action == "pin":
             db.execute("UPDATE conversations SET pinned=1-pinned WHERE owner=? AND chat=?", (owner, chat))
-        elif action == "delete":
+        elif action in ("project", "delete"):
+            db.execute("DELETE FROM chat_projects WHERE scope IN (SELECT scope FROM conversations WHERE owner=? AND chat=?)", (owner,chat))
+            if action == "project" and title:
+                db.execute("INSERT INTO chat_projects(scope,project) SELECT scope,? FROM conversations WHERE owner=? AND chat=?", (title,owner,chat))
+        elif action != "list":
+            raise ValueError("Некорректное действие")
+        if action == "delete":
             if storage.POSTGRES:
                 db.execute("SELECT scope FROM conversations WHERE owner=? AND chat=? FOR UPDATE",
                            (owner, chat)).fetchone()
             db.execute("DELETE FROM shared_turns WHERE owner IN "
                        "(SELECT scope FROM conversations WHERE owner=? AND chat=?)", (owner, chat))
             db.execute("DELETE FROM conversations WHERE owner=? AND chat=?", (owner, chat))
-        elif action != "list":
-            raise ValueError("Некорректное действие")
         rows = db.execute("""
-            SELECT c.chat, c.title, c.pinned, MAX(t.seq) AS latest
+            SELECT c.chat, c.title, c.pinned, p.project, MAX(t.seq) AS latest
             FROM conversations c LEFT JOIN shared_turns t ON c.scope=t.owner
-            WHERE c.owner=? GROUP BY c.chat,c.title,c.pinned
+            LEFT JOIN chat_projects p ON p.scope=c.scope WHERE c.owner=? GROUP BY c.chat,c.title,c.pinned,p.project
             ORDER BY c.pinned DESC, COALESCE(MAX(t.seq),0) DESC
         """, (owner,)).fetchall()
         found = set()
@@ -145,7 +153,7 @@ def manage(owner, action, chat="", title="", query=""):
                 if query in (item["user_text"] + " " + item["reply"]).casefold():
                     found.add(item["chat"])
         return {"chat": chat, "items": [dict(row) for row in rows
-                if query in row["title"].casefold() or row["chat"] in found]}
+                if query in (row["project"] or "").casefold() or query in row["title"].casefold() or row["chat"] in found]}
 
 
 def preferences(owner, values=None):

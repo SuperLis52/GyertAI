@@ -1,5 +1,7 @@
 import os
 import base64
+import json
+from fastapi.responses import StreamingResponse
 import uuid
 import asyncio
 from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, HTTPException, Request, Response
@@ -495,13 +497,26 @@ HTML_TEMPLATE = """
 </style>
 </head>
 <body>
+<dialog id="workspace" style="width:min(920px,95vw)">
+    <div class="library-row"><h2 style="flex:1">Canvas</h2>
+        <button id="undo-edit">Отменить правку</button>
+        <button onclick="downloadDraft()">TXT</button>
+        <button onclick="downloadWord()">DOCX</button>
+        <button onclick="printDraft()">PDF</button>
+        <button onclick="canvasDialog.close()">Закрыть</button></div>
+    <textarea id="draft" class="field" placeholder="Напишите текст или вставьте код" style="width:100%;height:50vh;resize:vertical;font:16px/1.6 monospace"></textarea>
+    <div class="library-row"><input id="revision" class="field" style="flex:1;min-width:0" placeholder="Что изменить в выделении или во всём тексте?">
+    <button id="revise" onclick="reviseCanvas()">Изменить с ИИ</button></div>
+    <small id="canvas-note" role="status"></small>
+</dialog>
 <dialog id="library">
     <div class="library-row"><h2 style="flex:1">Чаты</h2><button aria-label="Закрыть историю" onclick="this.closest('dialog').close()">✕</button></div>
-    <input class="field" id="find-chat" placeholder="Поиск по сообщениям" type="search">
+    <input class="field" id="find-chat" placeholder="Поиск по проектам и сообщениям" type="search">
     <button class="btn btn-live" onclick="createConversation()">＋ Новый чат</button>
     <div id="chat-list" aria-live="polite"></div>
 </dialog>
 <dialog id="talk">
+    <h2>GyertAI Live</h2>
     <div id="orb"></div>
     <strong id="talk-status" aria-live="polite">Нажмите «Говорить»</strong>
     <div id="talk-caption"></div>
@@ -545,7 +560,10 @@ HTML_TEMPLATE = """
         <details class="settings-menu">
             <summary class="btn btn-clear">Настройки</summary>
             <div class="attachment-options">
-                <button class="btn btn-clear" onclick="startTalk()">Голосовой режим</button>
+                <button class="btn btn-clear" onclick="openCanvas('')">Canvas</button>
+                <label>Темп речи <select id="voice-rate" onchange="localStorage.setItem('gyert_rate',this.value)"><option value="0.9">Спокойно</option><option value="1">Обычно</option><option value="1.15">Быстрее</option></select></label>
+                <button class="btn btn-clear" onclick="beginTemporary()">Временный текстовый чат</button>
+                <button class="btn btn-clear" onclick="startTalk()">GyertAI Live</button>
                 <button class="btn btn-clear" id="theme-switch" type="button" onclick="toggleTheme()">Тема</button>
                 <select id="chat-style" aria-label="Стиль общения" onchange="localStorage.setItem('gyert_style', this.value)">
                     <option value="standard">Обычный</option><option value="casual">Неформальный</option><option value="brief">Коротко</option>
@@ -591,6 +609,7 @@ HTML_TEMPLATE = """
             <span class="switch-track"><span class="switch-thumb"></span></span>
             <span class="switch-label">Голосовые ответы</span>
         </label>
+        <button id="stop-stream" hidden onclick="void 0">Остановить</button>
         <span id="voice-status" role="status"></span>
     </div>
 </div>
@@ -779,6 +798,29 @@ HTML_TEMPLATE = """
                 }
             };
             bubble.appendChild(copy);
+            const edit = document.createElement('button');
+            edit.className = copy.className;
+            edit.textContent = 'Canvas';
+            edit.onclick = () => openCanvas(text);
+            bubble.appendChild(edit);
+        }
+        if (sender === 'user' && text) {
+            const edit = document.createElement('button');
+            edit.className = 'btn btn-clear copy-answer';
+            edit.textContent = 'Изменить запрос';
+            edit.onclick = () => preparePrompt(text);
+            bubble.appendChild(edit);
+        } else if (sender === 'ai' && chatInner.lastElementChild?.classList.contains('user')) {
+            const question = chatInner.lastElementChild.dataset.message;
+            const retry = document.createElement('button');
+            retry.className = 'btn btn-clear copy-answer';
+            retry.textContent = 'Другой вариант';
+            retry.onclick = () => {
+                if (!question || textInput.value || isBusy || isRecording || textInput.disabled) return;
+                preparePrompt('Предложи другой вариант ответа на запрос: ' + question);
+                sendText();
+            };
+            bubble.appendChild(retry);
         }
         row.appendChild(avatar);
         row.appendChild(bubble);
@@ -793,6 +835,7 @@ HTML_TEMPLATE = """
     }
 
     let photo = null;
+    let temporaryChat = false;
     let currentChat = "";
     let sharedChatOpen = false;
     let documentFile = null;
@@ -1083,6 +1126,7 @@ HTML_TEMPLATE = """
             if (!response.ok) throw new Error(data.detail || 'Не удалось открыть общий диалог.');
             if (accToken !== token) return;
             clearVisibleConversation();
+            temporaryChat = false;
             currentChat = chat;
             sharedChatOpen = true;
             localStorage.setItem('gyert_current', chat);
@@ -1274,6 +1318,7 @@ HTML_TEMPLATE = """
     }
 
     async function sendPhoto(prompt) {
+        if (temporaryChat) return setVoiceStatus('Во временном чате доступен только текст.');
         const selected = photo;
         setInputEnabled(false);
         setVoiceStatus('Разбираю фото…');
@@ -1319,6 +1364,7 @@ HTML_TEMPLATE = """
     updateThemeLabel();
 
     function analyzeFile(input) {
+        if (temporaryChat) return setVoiceStatus('Во временном чате доступен только текст.');
         const file = input.files[0];
         input.value = '';
         if (!file || isBusy || isRecording || textInput.disabled) return;
@@ -1384,11 +1430,7 @@ HTML_TEMPLATE = """
         }
 
         const audio = new Audio(audioUrl);
-        if (talk.open && !isRecording && target === chatInner.lastElementChild?.querySelector(".bubble")) {
-            activeVoiceAudio?.pause();
-            activeVoiceAudio = audio;
-            audio.play().catch(() => setVoiceStatus('Нажмите воспроизведение в чате'));
-        }
+        audio.playbackRate = speechRate();
         const paint = () => {
             const ratio = audio.duration ? audio.currentTime / audio.duration : 0;
             const lit = Math.round(ratio * bars.length);
@@ -1481,6 +1523,8 @@ HTML_TEMPLATE = """
         if (!text && !attachment) return;
         if (attachment) clearPhoto();
         textInput.value = '';
+        const recent = temporaryChat ? Array.from(chatInner.querySelectorAll('.row[data-message]')).slice(-10)
+            .map(row => ({role: row.classList.contains('ai') ? 'assistant' : 'user', content: row.dataset.message.slice(0,3500)})) : [];
         const requestBubble = addMessage(attachment ? attachment.name + (text ? ' — ' + text : '') : text, 'user');
         if (attachment) {
             const details = document.createElement('details');
@@ -1500,6 +1544,10 @@ HTML_TEMPLATE = """
         setInputEnabled(false);
 
         const fd = new FormData();
+        if (temporaryChat) {
+            fd.append('temporary', 'true');
+            fd.append('recent', JSON.stringify(recent));
+        }
         fd.append('text', text || 'Кратко разбери приложенный текст.');
         if (attachment) {
             fd.append('attachment_text', attachment.text);
@@ -1511,9 +1559,21 @@ HTML_TEMPLATE = """
         fd.append('voice', voiceToggle.checked ? '1' : '0');
         fd.append('defer_audio', '1');
         fd.append('style', styleSelect.value);
+        let partial;
+        const request = new AbortController();
+        const stop = document.getElementById('stop-stream');
+        stop.hidden = false;
+        stop.onclick = () => request.abort();
         try {
-            const res = await fetch('/api/chat_text', { method: 'POST', body: fd });
-            const data = await res.json();
+            const data = await receiveAnswer(fd, delta => {
+                if (!partial) {
+                    hideTyping();
+                    partial = addMessage('', 'ai');
+                }
+                partial.textContent += delta;
+                scrollDown();
+            }, request.signal);
+            partial?.parentElement.remove();
             hideTyping();
             if (data.detail && !data.error) data.error = data.detail;
             if (data.error) {
@@ -1528,8 +1588,13 @@ HTML_TEMPLATE = """
             }
         } catch (e) {
             hideTyping();
+            if (request.signal.aborted) {
+                if (partial) partial.parentElement.dataset.message = partial.textContent;
+                return;
+            }
             addMessage("Ошибка соединения: " + e, 'ai');
         } finally {
+            stop.hidden = true;
             setInputEnabled(true);
             textInput.focus();
         }
@@ -1605,6 +1670,7 @@ HTML_TEMPLATE = """
     }
 
     async function toggleVoice() {
+        if (temporaryChat) return setVoiceStatus('Во временном чате доступен только текст.');
         if (isBusy || textInput.disabled) return;
 
         if (!isRecording) {
@@ -1821,10 +1887,10 @@ HTML_TEMPLATE = """
         }
     }
 
-    async function waitForVoice(id) {
+    async function waitForVoice(id, signal) {
         const deadline = Date.now() + 45000;
         while (Date.now() < deadline) {
-            const response = await fetch('/api/voice/audio/' + id, { cache: 'no-store' });
+            const response = await fetch('/api/voice/audio/' + id, { cache: 'no-store', signal });
             if (response.ok && response.status !== 202) return (await response.json()).audio_url;
             if (response.status !== 202) break;
             await new Promise(resolve => setTimeout(resolve, 400));
@@ -2176,22 +2242,52 @@ async def api_shared_attachment(token: str = Form(""), chat: str = Form(""), id:
     })
 
 
-async def shared_answer(owner, text, history_text, style, attachment=None, *, spoken=False):
+async def shared_answer(owner, text, history_text, style, attachment=None, *, spoken=False, emit=None):
     lock = _shared_locks.setdefault(owner, asyncio.Lock())
     async with lock:
         context = await asyncio.to_thread(shared_chat.model_context, owner)
         profile = await asyncio.to_thread(shared_chat.preferences, owner.split("/")[0])
         if profile and not is_conference_command(text) and not text.startswith("/search "):
             text = f"Имя пользователя: {profile['nickname']}. Его предпочтения: {profile['memory']}\\n{text}"
-        reply = await ask_gyert("shared:" + owner, text, style, context=context, spoken=spoken)
+        reply = await ask_gyert("shared:" + owner, text, style, context=context, spoken=spoken, emit=emit)
         await asyncio.to_thread(shared_chat.store, owner, history_text, reply, attachment)
         return reply
+
+
+async def stream_response(generate, left, voice, background_tasks):
+    queue = asyncio.Queue(maxsize=64)
+
+    async def emit(delta):
+        await queue.put({"delta": delta})
+
+    async def run():
+        try:
+            reply = await generate(emit)
+            result = {"reply": reply, "left": left}
+            if voice == "1":
+                result["audio_id"] = schedule_voice_reply(background_tasks, reply)
+            await queue.put(result)
+        except RateLimitError:
+            await queue.put({"error": "Модель занята. Повторите запрос чуть позже."})
+        except Exception:
+            await queue.put({"error": "Не удалось завершить ответ. Повторите запрос."})
+
+    task = asyncio.create_task(run())
+    try:
+        while True:
+            event = await queue.get()
+            yield json.dumps(event, ensure_ascii=False) + "\n"
+            if "delta" not in event:
+                break
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 @app.post("/api/chat_text")
 async def api_chat_text(
     background_tasks: BackgroundTasks,
-    text: str = Form(...), session_id: str = Form("default"), token: str = Form(""),
+    temporary: bool = Form(False), recent: str = Form("[]"), stream: bool = Form(False), text: str = Form(...), session_id: str = Form("default"), token: str = Form(""),
     voice: str = Form("0"), defer_audio: str = Form("0"), style: str = Form("standard"),
     chat: str = Form(""), shared: bool = Form(False), attachment_text: str = Form(""), attachment_name: str = Form(""),
 ):
@@ -2233,10 +2329,24 @@ async def api_chat_text(
         if attachment_text:
             request_text += "\n\nТекст приложения:\n" + attachment_text
             media = (attachment_name[:180] or "Текст.txt", "text/plain", attachment_text.encode("utf-8"))
-        if owner:
-            reply = await shared_answer(owner, request_text, text, style, media)
-        else:
-            reply = await ask_gyert(session_id, request_text, style)
+        async def generate(emit=None):
+            if temporary:
+                messages = json.loads(recent) if len(recent) <= 50000 else []
+                context = [{"role": item["role"], "content": str(item["content"])[:4000]}
+                           for item in messages[-12:] if item.get("role") in ("assistant", "user")]
+                return await ask_gyert("temporary_" + uuid.uuid4().hex, request_text, style,
+                                       context=context, emit=emit)
+            if owner:
+                return await shared_answer(owner, request_text, text, style, media, emit=emit)
+            return await ask_gyert(session_id, request_text, style, emit=emit)
+
+        if stream:
+            return StreamingResponse(
+                stream_response(generate, left, voice, background_tasks),
+                media_type="application/x-ndjson",
+                headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
+            )
+        reply = await generate()
         result = {"reply": reply, "left": left}
         # Ползунок голосовых ответов включён: ответ отдаём голосовым, без автоплея.
         if voice == "1":

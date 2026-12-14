@@ -2,6 +2,7 @@
 
 import os
 import time
+import json
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
@@ -51,12 +52,32 @@ class DesktopClient:
             raise RuntimeError(result.get("error") or result.get("detail") or "Сервер отклонил запрос.")
         return result
 
-    def chat(self, text, session_id, style, voice):
-        return self._post("api/chat_text", {
+    def chat(self, text, session_id, style, voice, on_delta=None):
+        data = {
             "text": text, "session_id": session_id, "style": style,
             "voice": "1" if voice else "0", "defer_audio": "1", "token": self.token,
             "shared": str(self.shared).lower(), "chat": self.chat_id,
-        })
+        }
+        if not on_delta:
+            return self._post("api/chat_text", data)
+        data["stream"] = "true"
+        with self.http.post(urljoin(self.base, "api/chat_text"), data=data,
+                            timeout=(10, 140), stream=True) as response:
+            if "ndjson" not in response.headers.get("Content-Type", ""):
+                result = response.json()
+                if not response.ok:
+                    raise RuntimeError(result.get("error") or result.get("detail"))
+                return result
+            for line in response.iter_lines(chunk_size=1):
+                if not line:
+                    continue
+                event = json.loads(line)
+                if "error" in event:
+                    raise RuntimeError(event["error"])
+                if "reply" in event:
+                    return event
+                on_delta(event["delta"])
+        raise RuntimeError("Соединение прервано. Откройте чат ещё раз.")
 
     def voice(self, path, session_id, style, mode):
         file = Path(path)

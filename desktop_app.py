@@ -17,6 +17,7 @@ if getattr(sys, "frozen", False):
 
 import uuid
 import threading
+import time
 import queue
 import webbrowser
 import tkinter as tk
@@ -262,6 +263,55 @@ class GyertDesktopApp(ctk.CTk):
             text_color=C_TEXT, command=self.open_shared_chat,
         )
         self.shared_button.pack(side="left", padx=(8, 0))
+        self.live = False
+        self.live_button = ctk.CTkButton(authors, text="GyertAI Live", width=104, height=24,
+                                         command=self.toggle_live)
+        self.live_button.pack(side="left", padx=6)
+        ctk.CTkButton(authors, text="Canvas", width=76, height=24,
+                      command=lambda: self.open_canvas("")).pack(side="left")
+
+    def open_canvas(self, content):
+        window = ctk.CTkToplevel(self)
+        window.title("GyertAI Canvas")
+        window.geometry("640x580")
+        window.transient(self)
+        editor = ctk.CTkTextbox(window, wrap="word", undo=True)
+        editor.pack(fill="both", expand=True, padx=14, pady=14)
+        editor.insert("1.0", content)
+        tools = ctk.CTkFrame(window)
+        tools.pack(fill="x", padx=14, pady=(0, 12))
+
+        def save():
+            name = filedialog.asksaveasfilename(parent=window, defaultextension=".txt",
+                                                filetypes=[("Текст", "*.txt"), ("Markdown", "*.md")])
+            if name:
+                Path(name).write_text(editor.get("1.0", "end-1c"), encoding="utf-8")
+
+        def revise():
+            if self.is_busy or self.is_recording:
+                return
+            prompt = simpledialog.askstring("Canvas", "Что изменить в тексте?", parent=window)
+            if prompt:
+                self.entry.delete(0, "end")
+                self.entry.insert(0, prompt + " Верни обновлённый документ целиком. " + editor.get("1.0", "end-1c"))
+                self.on_send_text()
+                window.destroy()
+
+        ctk.CTkButton(tools, text="Изменить с ИИ", command=revise).pack(side="left")
+        ctk.CTkButton(tools, text="Сохранить как…", command=save).pack(side="right")
+
+    def toggle_live(self):
+        if not self.live and (self.is_busy or self.is_recording):
+            return
+        self.live = not self.live
+        self.live_button.configure(text="Завершить Live" if self.live else "GyertAI Live")
+        self._stop_voice()
+        if self.live:
+            self.toggle_recording()
+        elif self.is_recording:
+            self.audio_frames.clear()
+            self.is_recording = False
+
 
     def _load_logo(self):
         """Готовит логотип для окна и шапки. Файла нет — возвращает None."""
@@ -310,7 +360,9 @@ class GyertDesktopApp(ctk.CTk):
         if not is_user:
             ctk.CTkButton(row, text="Скопировать", width=90, height=28,
                           fg_color=C_PANEL_3, text_color=C_TEXT,
-                          command=lambda: self._copy_answer(text)).pack(side="left", padx=4)
+                          command=lambda: self._copy_answer(bubble.cget("text"))).pack(side="left", padx=4)
+            ctk.CTkButton(row, text="Canvas", width=60, height=28,
+                          command=lambda: self.open_canvas(bubble.cget("text"))).pack(side="left")
         if image is not None:
             shot = ctk.CTkImage(light_image=image, dark_image=image, size=image.size)
             picture = ctk.CTkLabel(self.chat_area, image=shot, text="")
@@ -319,6 +371,7 @@ class GyertDesktopApp(ctk.CTk):
             self._row_index += 1
 
         self._scroll_bottom()
+        return bubble
 
     def _add_voice_bubble(self, audio_path: str, text: str):
         """Голосовой ответ: пузырь с кнопкой ▶ и расшифровкой — как голосовое в Telegram.
@@ -367,6 +420,9 @@ class GyertDesktopApp(ctk.CTk):
 
         self._scroll_bottom()
 
+        if self.live:
+            self._play_voice(audio_path, play_btn)
+
     def _play_voice(self, audio_path: str, button):
         """Only one reply plays at a time; saved audio remains replayable."""
         if not os.path.exists(audio_path):
@@ -400,11 +456,19 @@ class GyertDesktopApp(ctk.CTk):
             self.set_status("idle")
 
     def _check_voice(self, button):
+        if getattr(self, "_playing_button", None) is not button:
+            return
         if getattr(self, "_playing_button", None) is button:
             if pygame.mixer.music.get_busy():
                 self.after(125, lambda: self._check_voice(button))
             else:
                 self._stop_voice()
+                if self.live and not self.is_recording:
+                    self.after(200, self._resume_live)
+
+    def _resume_live(self):
+        if self.live and not self.is_recording and not self.is_busy:
+            self.toggle_recording()
 
     def _on_voice_toggle(self):
         self.voice_replies = bool(self.voice_switch.get())
@@ -632,6 +696,7 @@ class GyertDesktopApp(ctk.CTk):
         if self.is_busy:
             return
         if not self.is_recording:
+            self._stop_voice()
             self.is_recording = True
             self.audio_frames = []
             self.mic_btn.configure(fg_color=C_DANGER, text_color="#1a0509")
@@ -644,7 +709,12 @@ class GyertDesktopApp(ctk.CTk):
             self.set_status("thinking", "⏳ ОБРАБАТЫВАЮ РЕЧЬ…")
 
     def record_audio_loop(self):
-        def callback(indata, frames, time, status):
+        started = time.monotonic()
+        last_voice = None
+        def callback(indata, frames, timing, status):
+            nonlocal last_voice
+            if self.live and np.sqrt(np.mean(indata ** 2)) > 0.02:
+                last_voice = time.monotonic()
             if self.is_recording:
                 self.audio_frames.append(indata.copy())
 
@@ -652,6 +722,19 @@ class GyertDesktopApp(ctk.CTk):
             with sd.InputStream(samplerate=self.sample_rate, channels=1, callback=callback):
                 while self.is_recording:
                     sd.sleep(50)
+                    now = time.monotonic()
+                    if self.live and self.is_recording:
+                        if last_voice and (now - last_voice > 1.15 or now - started > 60):
+                            self._ui(self.toggle_recording)
+                            while self.is_recording:
+                                sd.sleep(20)
+                            break
+                        if not last_voice and now - started > 20:
+                            self.audio_frames.clear()
+                            self._ui(self.toggle_live)
+                            while self.is_recording:
+                                sd.sleep(20)
+                            break
         except sd.PortAudioError:
             self._ui(self.set_status, "idle", "Микрофон недоступен. Проверьте устройство и разрешения.")
             self._ui(self._finish_voice)
@@ -689,14 +772,31 @@ class GyertDesktopApp(ctk.CTk):
     def process_ai_pipeline(self, user_text: str):
         self._ui(self.set_status, "thinking")
         try:
-            self._show_result(self.client.chat(user_text, self.session_id, STYLES[self.style], self.voice_replies))
+            view = []
+            def append(piece):
+                if not view:
+                    view.append(self._add_bubble("", "ai"))
+                label = view[0]
+                label.configure(text=label.cget("text") + piece)
+                self._scroll_bottom()
+
+            result = self.client.chat(user_text, self.session_id, STYLES[self.style], self.voice_replies,
+                                      on_delta=lambda piece: self._ui(append, piece))
+            self._ui(self._finish_stream, view, result)
+            self._show_result(result, streamed=True)
         except Exception as e:
             self._ui(self._add_bubble, f"Ошибка ядра: {e}", "ai")
         finally:
             self._ui(self.set_status, "idle")
             self._ui(self._finish_voice)
 
-    def _show_result(self, result):
+    def _finish_stream(self, view, result):
+        if view:
+            view[0].configure(text=result["reply"])
+        elif not result.get("image"):
+            self._add_bubble(result["reply"], "ai")
+
+    def _show_result(self, result, streamed=False):
         picture = None
         source = result.get("image", "")
         if source:
@@ -712,7 +812,8 @@ class GyertDesktopApp(ctk.CTk):
                     picture = opened.copy()
             except Exception:
                 self._ui(self.set_status, "idle", "Картинку загрузить не удалось.")
-        self._ui(self._add_bubble, result.get("reply", ""), "ai", picture)
+        if not streamed or source:
+            self._ui(self._add_bubble, result.get("reply", ""), "ai", picture)
         if result.get("audio_id") or result.get("audio_url"):
             directory = DATA_DIR / "temp_audio"
             directory.mkdir(parents=True, exist_ok=True)

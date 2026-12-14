@@ -42,3 +42,17 @@ def document(file: UploadFile, token: str = Form("")):
     if not content:
         raise HTTPException(422, "Нет текстового слоя. Прикрепите снимок страницы.")
     return {"text": content[:24576].decode(errors="ignore"), "truncated": len(content) > 24576}
+
+
+@router.post("/api/export/docx")
+def export_docx(text: str = Form(..., max_length=150000)):
+    from docx import Document
+    from fastapi.responses import Response
+
+    doc = Document()
+    doc.add_paragraph("".join(c for c in text if c.isprintable() or c in "\n\t"))
+    output = BytesIO()
+    doc.save(output)
+    return Response(content=output.getvalue(),
+                    media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": "attachment; filename=GyertAI.docx"})
