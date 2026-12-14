@@ -22,3 +22,11 @@ services:
       # Промокоды: "КОД:дней,КОД:дней". Значение задаётся в панели Render.
       - key: PROMO_CODES
         sync: false
+      - key: GYERT_DATABASE_URL
+        sync: false
+      - key: GYERT_AUTH_URL
+        sync: false
+      - key: GYERT_AUTH_KEY
+        sync: false
+      - key: GYERT_AUTH_METHODS
+        sync: false

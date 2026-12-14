@@ -1,17 +1,12 @@
 """Account-scoped audio analyses. Raw recordings are never stored here."""
 
-import os
-import sqlite3
+import storage
 import time
 import uuid
 from contextlib import closing
 
-DB_PATH = os.environ.get("GYERT_DB_PATH", "gyert_memory.db")
-
-
 def _connect():
-    db = sqlite3.connect(DB_PATH, timeout=10)
-    db.row_factory = sqlite3.Row
+    db = storage.connect(autocommit=True)
     db.execute("""CREATE TABLE IF NOT EXISTS voice_analyses (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, transcript TEXT NOT NULL,
         summary TEXT NOT NULL, created_at INTEGER NOT NULL
@@ -32,7 +27,7 @@ def list_recent(owner):
     with closing(_connect()) as db:
         return [dict(row) for row in db.execute(
             "SELECT id, transcript, summary, created_at FROM voice_analyses "
-            "WHERE owner = ? ORDER BY created_at DESC, rowid DESC LIMIT 20", (owner,))]
+            "WHERE owner = ? ORDER BY created_at DESC, id DESC LIMIT 20", (owner,))]
 
 
 def delete(owner, key):

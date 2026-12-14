@@ -21,7 +21,7 @@ from dotenv import load_dotenv
 
 load_dotenv(encoding="utf-8-sig")
 
-DB_PATH = os.environ.get("GYERT_DB_PATH", "gyert_memory.db")
+import storage
 
 FREE_DAILY_LIMIT = 20            # бесплатных запросов в день
 CODE_TTL = 10 * 60               # сколько живёт 6-значный код подтверждения
@@ -72,8 +72,7 @@ PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
 _LOGIN_RE = re.compile(r"^[A-Za-z0-9_]{3,32}$")
 
 # timeout=10 — база общая с ai_core, поэтому ждём освобождения блокировки дольше.
-conn = sqlite3.connect(DB_PATH, check_same_thread=False, timeout=10)
-conn.row_factory = sqlite3.Row
+conn = storage.connect(autocommit=True, shared=True)
 conn.executescript("""
     CREATE TABLE IF NOT EXISTS users (
         username TEXT PRIMARY KEY,      -- telegram-юзернейм в нижнем регистре, без @
@@ -116,7 +115,8 @@ conn.executescript("""
 """)
 # Для баз, созданных до появления бота подтверждений, добавляем колонку на месте.
 try:
-    conn.execute("ALTER TABLE users ADD COLUMN verify_chat_id TEXT")
+    conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS verify_chat_id TEXT" if storage.POSTGRES
+                 else "ALTER TABLE users ADD COLUMN verify_chat_id TEXT")
 except sqlite3.OperationalError:
     pass
 conn.commit()
@@ -425,7 +425,7 @@ def consume_request(identity: str):
 
     conn.execute(
         "INSERT INTO usage (identity, day, count) VALUES (?, ?, 1) "
-        "ON CONFLICT(identity, day) DO UPDATE SET count = count + 1",
+        "ON CONFLICT(identity, day) DO UPDATE SET count = usage.count + 1",
         (identity, day),
     )
     conn.commit()

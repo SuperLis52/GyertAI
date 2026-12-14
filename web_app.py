@@ -21,12 +21,14 @@ from ai_core import (
 import accounts
 import voice_library
 import shared_chat
+import hosted_auth
 from weakref import WeakValueDictionary
 from audio_sources import analyze_audio_sources
 from image_study import MAX_IMAGE_BYTES, analyze_image, prepare_image
 from ai_core import AUDIO_ACTIONS
 
 app = FastAPI(title="GyertAI — Web & Station OS")
+app.include_router(hosted_auth.router)
 os.makedirs("temp_audio", exist_ok=True)
 app.mount("/audio", StaticFiles(directory="temp_audio"), name="audio")
 
@@ -585,6 +587,7 @@ HTML_TEMPLATE = """
         <h3>АККАУНТ GYERT AI</h3>
 
         <div id="acc-guest">
+            <!--{{HOSTED_SIGNIN}}-->
             <div class="tabs">
                 <button class="tab active" id="tab-login" onclick="accTab('login')">Вход</button>
                 <button class="tab" id="tab-reg" onclick="accTab('reg')">Регистрация</button>
@@ -617,6 +620,12 @@ HTML_TEMPLATE = """
             <div class="acc-line"><span>Подписка</span><b id="acc-sub">—</b></div>
             <div class="acc-line"><span>Промокод</span><b id="acc-promo-used">—</b></div>
             <div class="acc-line"><span>Без подписки</span><b>20 запросов в день</b></div>
+            <div id="desktop-password-pane" hidden>
+                <input class="field" id="desktop-password" type="password" minlength="12" maxlength="128"
+                       autocomplete="new-password" placeholder="Пароль для Windows (от 12 символов)">
+                <button class="btn btn-clear" onclick="setDesktopPassword()">Задать пароль для Windows</button>
+                <p class="hint">В Windows войдите с логином, указанным выше, и этим паролем.</p>
+            </div>
 
             <div style="margin-top: 16px;">
                 <input class="field" id="acc-promo" placeholder="Промокод">
@@ -1732,6 +1741,58 @@ HTML_TEMPLATE = """
     // --- Аккаунт, подписка и промокоды ------------------------------------
     let accToken = localStorage.getItem('gyert_token') || '';
 
+    async function hostedPost(path, fields) {
+        try {
+            const res = await fetch('/api/signin/' + path, {
+                method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(fields),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Не удалось выполнить запрос.');
+            return data;
+        } catch (error) {
+            accMsg(error.message, false);
+            return {};
+        }
+    }
+
+    async function emailCode(verify) {
+        const email = document.getElementById('hosted-email').value.trim();
+        const code = document.getElementById('hosted-code').value.trim();
+        const data = await hostedPost(verify ? 'email/verify' : 'email', {email, code});
+        if (data.ok) accMsg('Код отправлен. Проверьте почту.', true);
+        if (data.token) await acceptHostedToken(data.token);
+    }
+
+    async function acceptHostedToken(token) {
+        accForget();
+        accToken = token;
+        localStorage.setItem('gyert_token', token);
+        await loadAccount();
+        accMsg('Вы вошли в аккаунт.', true);
+    }
+
+    async function setDesktopPassword() {
+        const field = document.getElementById('desktop-password');
+        const result = await hostedPost('desktop-password', {token: accToken, password: field.value});
+        if (result.ok) {
+            field.value = '';
+            accMsg('Пароль для Windows сохранён.', true);
+        }
+    }
+
+    async function finishHostedSignIn() {
+        const url = new URL(location.href);
+        const status = url.searchParams.get('signin');
+        if (!status) return;
+        url.searchParams.delete('signin');
+        history.replaceState(null, '', url.pathname + url.search + url.hash);
+        openAccount();
+        const data = status === 'complete' ? await hostedPost('complete', {}) : {};
+        if (data.token) await acceptHostedToken(data.token);
+        else accMsg('Войти не удалось. Попробуйте снова.', false);
+    }
+
     function accMsg(text, good) {
         const box = document.getElementById('acc-msg');
         box.innerText = text || '';
@@ -1769,6 +1830,7 @@ HTML_TEMPLATE = """
         document.getElementById('acc-guest').style.display = 'none';
         document.getElementById('acc-user').style.display = '';
         document.getElementById('acc-login').innerText = state.login || '—';
+        document.getElementById('desktop-password-pane').hidden = !state.username.startsWith('external_');
         document.getElementById('acc-sub').innerText = state.subscribed ? ('активна до ' + state.until) : 'не оформлена';
         document.getElementById('acc-promo-used').innerText = state.promo_used || 'не использован';
     }
@@ -1889,6 +1951,7 @@ HTML_TEMPLATE = """
         } catch (e) {}
     }
     initMiniApp();
+    finishHostedSignIn();
 </script>
 </body>
 </html>
@@ -1915,7 +1978,20 @@ def _render_page(app_mode: bool = False) -> str:
         favicon = ""
         brand_logo = '<div class="brand-orb"></div>'
     page = page.replace("<!--{{FAVICON}}-->", favicon)
-    return page.replace("<!--{{BRAND_LOGO}}-->", brand_logo)
+    hosted = ""
+    if not app_mode:
+        hosted = "".join(
+            f'<a class="btn btn-clear" href="/api/signin/oauth/{key}">Войти через {label}</a>'
+            for key, label in hosted_auth.PROVIDERS.items() if hosted_auth.available(key)
+        )
+        if hosted_auth.available("email"):
+            hosted += """
+                <input class="field" id="hosted-email" type="email" autocomplete="email" placeholder="Электронная почта">
+                <button class="btn btn-clear" onclick="emailCode(false)">Получить код по почте</button>
+                <input class="field" id="hosted-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Код из письма">
+                <button class="btn btn-live" onclick="emailCode(true)">Войти по коду</button>
+            """
+    return page.replace("<!--{{BRAND_LOGO}}-->", brand_logo).replace("<!--{{HOSTED_SIGNIN}}-->", hosted)
 
 @app.get("/logo.png")
 async def logo():
