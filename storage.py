@@ -2,6 +2,7 @@
 import os
 import sqlite3
 import threading
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
@@ -10,6 +11,15 @@ load_dotenv(encoding="utf-8-sig")
 DB_PATH = os.environ.get("GYERT_DB_PATH", "gyert_memory.db")
 DATABASE_URL = os.environ.get("GYERT_DATABASE_URL")
 POSTGRES = bool(DATABASE_URL)
+
+if POSTGRES:
+    try:
+        database = urlsplit(DATABASE_URL)
+        valid_uri = database.scheme in {"postgres", "postgresql"} and bool(database.hostname)
+    except ValueError:
+        valid_uri = False
+    if not valid_uri:
+        raise RuntimeError("GYERT_DATABASE_URL must be a PostgreSQL connection URI.")
 
 
 class PostgresConnection:
@@ -24,8 +34,9 @@ class PostgresConnection:
         self.db = self._open()
 
     def _open(self):
+        tls = {} if database.hostname in {"localhost", "127.0.0.1", "::1"} else {"sslmode": "require"}
         db = self.driver.connect(DATABASE_URL, connect_timeout=10,
-                                 autocommit=True, row_factory=self.rows)
+                                 autocommit=True, row_factory=self.rows, **tls)
         try:
             db.execute("CREATE SCHEMA IF NOT EXISTS gyertai_private")
             db.execute("SET search_path TO gyertai_private, pg_catalog")
