@@ -257,6 +257,11 @@ class GyertDesktopApp(ctk.CTk):
             font=ctk.CTkFont(family=MONO, size=9),
             command=lambda: webbrowser.open(SUPPORT_URL)
         ).pack(side="left")
+        self.shared_button = ctk.CTkButton(
+            authors, text="Общий диалог", width=110, height=24, fg_color=C_PANEL_3,
+            text_color=C_TEXT, command=self.open_shared_chat,
+        )
+        self.shared_button.pack(side="left", padx=(8, 0))
 
     def _load_logo(self):
         """Готовит логотип для окна и шапки. Файла нет — возвращает None."""
@@ -426,6 +431,8 @@ class GyertDesktopApp(ctk.CTk):
     def on_clear(self):
         if self.is_busy or self.is_recording:
             return
+        self.client.shared = False
+        self.shared_button.configure(text="Общий диалог")
         self.session_id = uuid.uuid4().hex
         self._save_settings()
         self._stop_voice()
@@ -470,6 +477,12 @@ class GyertDesktopApp(ctk.CTk):
             threading.Thread(target=self.process_voice_pipeline, args=(filename, "analyze"), daemon=True).start()
 
     def open_analysis_history(self):
+        self._open_account_view(self._load_analyses)
+
+    def open_shared_chat(self):
+        self._open_account_view(self._load_shared_chat)
+
+    def _open_account_view(self, operation):
         if self.is_busy or self.is_recording:
             return
         login = password = None
@@ -480,7 +493,52 @@ class GyertDesktopApp(ctk.CTk):
             password = simpledialog.askstring("GyertAI", "Пароль", show="*", parent=self)
             if not password:
                 return
-        self._analysis_worker(self._load_analyses, login, password)
+        self._analysis_worker(operation, login, password)
+
+    def _load_shared_chat(self, login, password):
+        if login:
+            self.client.login(login, password)
+        turns = self.client.shared_history()
+        self._ui(self._show_shared_chat, turns)
+
+    def _show_shared_chat(self, turns):
+        self.client.shared = True
+        self.shared_button.configure(text="Общий диалог ✓")
+        self._stop_voice()
+        for child in self.chat_area.winfo_children():
+            child.destroy()
+        self._row_index = 0
+        if not turns:
+            self._add_bubble("Общий диалог пока пуст. Напиши или запиши сообщение, чтобы продолжить его на другом устройстве.", "ai")
+        for turn in turns:
+            self._add_bubble(turn["user_text"], "user")
+            if turn.get("media_id"):
+                ctk.CTkButton(
+                    self.chat_area, text="Открыть " + turn["media_name"][:40],
+                    command=lambda item=turn: self._analysis_worker(self._open_shared_attachment, item),
+                ).grid(row=self._row_index, column=0, sticky="e", pady=(0, 7))
+                self._row_index += 1
+            self._add_bubble(turn["reply"], "ai")
+
+    def _open_shared_attachment(self, turn):
+        raw = self.client.shared_attachment(turn["media_id"])
+        kind = turn["media_type"]
+        if kind == "text/plain":
+            self._ui(self._add_bubble, raw.decode("utf-8", errors="replace"), "user")
+        elif kind == "image/jpeg":
+            with Image.open(io.BytesIO(raw)) as opened:
+                opened.thumbnail((420, 400))
+                picture = opened.copy()
+            self._ui(self._add_bubble, turn["media_name"], "user", picture)
+        else:
+            extension = Path(turn["media_name"]).suffix.lower()
+            if extension not in {".wav", ".webm", ".ogg", ".mp3", ".m4a", ".flac", ".mp4", ".mpeg", ".mpga"}:
+                raise RuntimeError("Формат аудио недоступен.")
+            directory = DATA_DIR / "temp_audio"
+            directory.mkdir(parents=True, exist_ok=True)
+            output = directory / (uuid.uuid4().hex + extension)
+            output.write_bytes(raw)
+            os.startfile(output)
 
     def _analysis_worker(self, operation, *args):
         if self.is_busy or self.is_recording:

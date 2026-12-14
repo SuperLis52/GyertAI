@@ -426,12 +426,12 @@ async def analyze_transcript(transcript: str, action: str = "summary") -> str:
     return _clean(await asyncio.to_thread(_chat, messages, max_tokens=550)) or "Не удалось выделить главные мысли."
 
 
-async def ask_gyert(session_id: str, user_text: str, style: str = "standard") -> str:
+async def ask_gyert(session_id: str, user_text: str, style: str = "standard", *, context: list | None = None) -> str:
     """Отвечает: сам решает, нужен ли поиск в интернете, и запоминает важные факты."""
     if is_conference_command(user_text):
         return CONFERENCE_SPEECH
 
-    history = get_history(session_id)
+    history = get_history(session_id) if context is None else list(context)
     if history and history[0].get("role") == "system":
         history[0] = _system_message(session_id)
     else:
@@ -459,13 +459,15 @@ async def ask_gyert(session_id: str, user_text: str, style: str = "standard") ->
             ]
             reply = await loop.run_in_executor(None, _chat, follow_up)
 
-    for fact in REMEMBER_MARKER.findall(reply):
-        add_fact(session_id, fact)
+    if context is None:
+        for fact in REMEMBER_MARKER.findall(reply):
+            add_fact(session_id, fact)
 
     answer = _clean(reply) or "Готово."
 
     history.append({"role": "assistant", "content": answer})
-    save_history(session_id, _trim(history))
+    if context is None:
+        save_history(session_id, _trim(history))
     return answer
 
 async def speech_to_text(audio_path: str) -> str:

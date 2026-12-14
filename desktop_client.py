@@ -13,6 +13,7 @@ class DesktopClient:
         self.base = os.environ.get("GYERT_SERVER_URL", "https://gyertai.onrender.com").rstrip("/") + "/"
         self.http = requests.Session()
         self.token = ""
+        self.shared = False
 
     def login(self, login, password):
         response = self.http.post(urljoin(self.base, "api/account/login"),
@@ -26,6 +27,16 @@ class DesktopClient:
     def analyses(self, operation, **fields):
         return self._post(f"api/analyses/{operation}", {"token": self.token, **fields})
 
+    def shared_history(self):
+        return self._post("api/shared/history", {"token": self.token})["turns"]
+
+    def shared_attachment(self, media_id):
+        response = self.http.post(urljoin(self.base, "api/shared/attachment"),
+                                  data={"token": self.token, "id": media_id}, timeout=30)
+        if not response.ok:
+            raise RuntimeError("Вложение недоступно.")
+        return response.content
+
     def _post(self, path, data, files=None):
         response = self.http.post(urljoin(self.base, path), data=data, files=files, timeout=(10, 140))
         try:
@@ -33,13 +44,14 @@ class DesktopClient:
         except ValueError:
             raise RuntimeError("GyertAI не вернул ответ. Попробуйте ещё раз.") from None
         if not response.ok:
-            raise RuntimeError(result.get("error", "Сервер отклонил запрос."))
+            raise RuntimeError(result.get("error") or result.get("detail") or "Сервер отклонил запрос.")
         return result
 
     def chat(self, text, session_id, style, voice):
         return self._post("api/chat_text", {
             "text": text, "session_id": session_id, "style": style,
             "voice": "1" if voice else "0", "defer_audio": "1", "token": self.token,
+            "shared": str(self.shared).lower(),
         })
 
     def voice(self, path, session_id, style, mode):
@@ -49,6 +61,7 @@ class DesktopClient:
         with file.open("rb") as stream:
             return self._post("api/voice", {
                 "session_id": session_id, "style": style, "mode": mode, "defer_audio": "1", "token": self.token,
+                "shared": str(self.shared).lower(),
             }, {"file": (file.name, stream)})
 
     def audio(self, result, destination):
