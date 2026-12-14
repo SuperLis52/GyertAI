@@ -147,7 +147,8 @@ async function syncOnReturn() {
         const {turns} = await accountForm('shared/history', {chat});
         const latest = chatInner.querySelector('.row.ai:last-child')?.dataset.message;
         if (sharedChatOpen && chat === currentChat && !textInput.value && !photo && !documentFile &&
-            latest !== turns.at(-1)?.reply) {
+            (latest !== turns.at(-1)?.reply ||
+             chatInner.querySelectorAll('.row.ai[data-message]').length !== turns.length)) {
             await openSharedChat(chat, document.getElementById('shared-chat-label').textContent);
         }
     } catch (error) { setVoiceStatus(error.message); }

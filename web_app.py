@@ -744,7 +744,7 @@ HTML_TEMPLATE = """
         bubble.innerText = text;
         if (sender === 'ai' && text.includes('Источники\\n')) {
             const split = text.lastIndexOf('Источники\\n');
-            const links = text.slice(split + 10).trim().split('\\n');
+            const links = text.slice(split + 'Источники\\n'.length).trim().split('\\n');
             if (links.every(link => link.startsWith('https://'))) {
                 bubble.innerText = text.slice(0, split);
                 for (const url of links) {
@@ -2176,14 +2176,14 @@ async def api_shared_attachment(token: str = Form(""), chat: str = Form(""), id:
     })
 
 
-async def shared_answer(owner, text, history_text, style, attachment=None):
+async def shared_answer(owner, text, history_text, style, attachment=None, *, spoken=False):
     lock = _shared_locks.setdefault(owner, asyncio.Lock())
     async with lock:
         context = await asyncio.to_thread(shared_chat.model_context, owner)
         profile = await asyncio.to_thread(shared_chat.preferences, owner.split("/")[0])
         if profile and not is_conference_command(text) and not text.startswith("/search "):
             text = f"Имя пользователя: {profile['nickname']}. Его предпочтения: {profile['memory']}\\n{text}"
-        reply = await ask_gyert("shared:" + owner, text, style, context=context)
+        reply = await ask_gyert("shared:" + owner, text, style, context=context, spoken=spoken)
         await asyncio.to_thread(shared_chat.store, owner, history_text, reply, attachment)
         return reply
 
@@ -2319,7 +2319,10 @@ async def api_voice(
             if owner:
                 await asyncio.to_thread(shared_chat.store, owner, user_text, summary, media)
             return {"user_text": user_text, "reply": summary, "left": left, "analysis_id": key, "tasks": tasks}
-        reply = await shared_answer(owner, user_text, user_text, style, media) if owner else await ask_gyert(session_id, user_text, style)
+        if owner:
+            reply = await shared_answer(owner, user_text, user_text, style, media, spoken=True)
+        else:
+            reply = await ask_gyert(session_id, user_text, style, spoken=True)
         if defer_audio == "1":
             audio_id = schedule_voice_reply(background_tasks, reply)
             return {"user_text": user_text, "reply": reply, "audio_id": audio_id, "left": left}

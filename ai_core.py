@@ -424,7 +424,7 @@ async def analyze_transcript(transcript: str, action: str = "summary") -> str:
     return _clean(await asyncio.to_thread(_chat, messages, max_tokens=550)) or "Не удалось выделить главные мысли."
 
 
-async def ask_gyert(session_id: str, user_text: str, style: str = "standard", *, context: list | None = None) -> str:
+async def ask_gyert(session_id: str, user_text: str, style: str = "standard", *, context: list | None = None, spoken: bool = False) -> str:
     """Отвечает: сам решает, нужен ли поиск в интернете, и запоминает важные факты."""
     if is_conference_command(user_text):
         return CONFERENCE_SPEECH
@@ -437,6 +437,11 @@ async def ask_gyert(session_id: str, user_text: str, style: str = "standard", *,
 
     if style in STYLE_PROMPTS:
         history[0]["content"] += "\n" + STYLE_PROMPTS[style]
+    if spoken:
+        history[0]["content"] += (
+            "\nОтвет будет прочитан вслух. По умолчанию ответь в одном-двух коротких "
+            "предложениях без разметки. Если просят подробности, дай полный ответ."
+        )
     history.append({"role": "user", "content": str(user_text)})
     history = _trim(history)
 
@@ -459,7 +464,15 @@ async def ask_gyert(session_id: str, user_text: str, style: str = "standard", *,
                     "Ответь пользователю, опираясь на эти данные. Метку [[SEARCH]] больше не пиши."
                 )},
             ]
-            reply = await loop.run_in_executor(None, _chat, follow_up)
+            if explicit_search:
+                excerpts = []
+                for line in results.splitlines():
+                    excerpt = re.sub(r"https://\S+", "", line).strip(" -")
+                    if excerpt:
+                        excerpts.append(" ".join(excerpt.split()[:20]) + "…")
+                reply = "\n\n".join(excerpts)
+            else:
+                reply = await loop.run_in_executor(None, _chat, follow_up)
 
     if context is None:
         for fact in REMEMBER_MARKER.findall(reply):
