@@ -19,6 +19,7 @@ from ai_core import (
 )
 import accounts
 import voice_library
+from audio_sources import analyze_audio_sources
 from image_study import MAX_IMAGE_BYTES, analyze_image, prepare_image
 from ai_core import AUDIO_ACTIONS
 
@@ -403,6 +404,7 @@ HTML_TEMPLATE = """
     .chat-settings .btn, .chat-settings select { padding: 6px 9px; font-size: .79rem; }
     .chat-settings select { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 9px; }
     .copy-answer { display: block; margin-top: 8px; font-size: .77rem; padding: 4px 8px; }
+    .source-task { white-space: normal; max-width: 100%; text-align: left; }
     .photo-attachment { max-width: 760px; margin: 0 auto 8px; color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
     .quiz { margin-top: 14px; white-space: normal; }
     .quiz fieldset { border: 1px solid var(--border); border-radius: 12px; padding: 10px; margin: 12px 0; min-width: 0; }
@@ -444,6 +446,11 @@ HTML_TEMPLATE = """
     .media-dialog { margin: auto; max-width: min(94vw, 880px); max-height: 92dvh; padding: 15px; border: 1px solid var(--border); border-radius: 16px; background: var(--panel); color: var(--text); }
     .media-dialog::backdrop { background: #000a; }
     .media-dialog :is(img,video) { display: block; max-width: 100%; max-height: 72dvh; object-fit: contain; margin: auto; }
+    .selection-stage { position: relative; width: fit-content; max-width: 100%; margin: auto; }
+    .selection-stage.selecting { touch-action: none; cursor: crosshair; }
+    .selection-stage img { user-select: none; }
+    .selection-box { position: absolute; pointer-events: none; border: 2px solid #fff; outline: 1px solid #222; background: #ffffff38; }
+    #crop-prompt { width: 100%; border: 1px solid var(--border); border-radius: 9px; padding: 8px; background: var(--panel); color: var(--text); }
     .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 10px; }
     .settings-menu { position: relative; }
     .settings-menu > summary { cursor: pointer; list-style: none; }
@@ -539,8 +546,17 @@ HTML_TEMPLATE = """
 </div>
 
 <dialog id="photo-viewer" class="media-dialog">
-    <img id="viewer-photo" alt="Вложенное фото">
+    <div class="selection-stage" id="selection-stage">
+        <img id="viewer-photo" alt="Вложенное фото" draggable="false">
+        <div class="selection-box" id="selection-box" hidden></div>
+    </div>
+    <p id="selection-help" hidden>Обведите формулу или абзац пальцем либо мышью.</p>
+    <form id="crop-form" hidden>
+        <input id="crop-prompt" aria-label="Вопрос о выделенном" placeholder="Например: почему здесь минус?">
+        <div class="dialog-actions"><button class="btn btn-clear" id="ask-crop" disabled>Спросить по выделенному</button></div>
+    </form>
     <div class="dialog-actions">
+        <button class="btn btn-clear" id="select-region" type="button">Выделить область</button>
         <a class="btn btn-clear" id="download-photo" download>Скачать фото</a>
         <form method="dialog"><button class="btn btn-clear">Закрыть</button></form>
     </div>
@@ -761,6 +777,7 @@ HTML_TEMPLATE = """
     }
 
     function viewPhoto(url, filename) {
+        resetSelection();
         document.getElementById('viewer-photo').src = url;
         const download = document.getElementById('download-photo');
         download.href = url;
@@ -768,7 +785,104 @@ HTML_TEMPLATE = """
         if (!photoViewer.open) photoViewer.showModal();
     }
 
-    photoViewer.addEventListener('close', () => document.getElementById('viewer-photo').removeAttribute('src'));
+    const selectionStage = document.getElementById('selection-stage');
+    const selectionBox = document.getElementById('selection-box');
+    const viewerImage = document.getElementById('viewer-photo');
+    const cropForm = document.getElementById('crop-form');
+    const cropPrompt = document.getElementById('crop-prompt');
+    const askCrop = document.getElementById('ask-crop');
+    let selectionStart = null;
+    let selection = null;
+
+    function resetSelection() {
+        selectionStage.classList.remove('selecting');
+        selectionStart = null;
+        selection = null;
+        selectionBox.hidden = true;
+        document.getElementById('selection-help').hidden = true;
+        cropForm.hidden = true;
+        cropPrompt.value = '';
+        askCrop.disabled = true;
+    }
+
+    photoViewer.addEventListener('close', () => {
+        viewerImage.removeAttribute('src');
+        resetSelection();
+    });
+    document.getElementById('select-region').onclick = () => {
+        resetSelection();
+        selectionStage.classList.add('selecting');
+        document.getElementById('selection-help').hidden = false;
+        cropForm.hidden = false;
+    };
+
+    function selectionPoint(event) {
+        const bounds = viewerImage.getBoundingClientRect();
+        return {
+            x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)),
+            y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height)),
+        };
+    }
+
+    function updateSelection(event) {
+        if (selectionStart?.pointer !== event.pointerId) return;
+        const point = selectionPoint(event);
+        selection = {
+            left: Math.min(selectionStart.x, point.x), top: Math.min(selectionStart.y, point.y),
+            width: Math.abs(selectionStart.x - point.x), height: Math.abs(selectionStart.y - point.y),
+        };
+        for (const [property, value] of Object.entries(selection)) selectionBox.style[property] = value * 100 + '%';
+        selectionBox.hidden = false;
+    }
+
+    selectionStage.addEventListener('pointerdown', event => {
+        if (!selectionStage.classList.contains('selecting') || !viewerImage.naturalWidth || !event.isPrimary) return;
+        event.preventDefault();
+        selectionStart = {...selectionPoint(event), pointer: event.pointerId};
+        selectionStage.setPointerCapture(event.pointerId);
+        askCrop.disabled = true;
+        updateSelection(event);
+    });
+    selectionStage.addEventListener('pointermove', updateSelection);
+    selectionStage.addEventListener('pointerup', event => {
+        if (selectionStart?.pointer !== event.pointerId) return;
+        updateSelection(event);
+        selectionStart = null;
+        askCrop.disabled = selection.width * viewerImage.naturalWidth < 12 ||
+                           selection.height * viewerImage.naturalHeight < 12;
+        if (askCrop.disabled) selectionBox.hidden = true;
+    });
+    selectionStage.addEventListener('pointercancel', resetSelection);
+
+    cropForm.onsubmit = event => {
+        event.preventDefault();
+        if (askCrop.disabled || !selection || isBusy || isRecording || textInput.disabled) return;
+        const prompt = cropPrompt.value.trim() || 'Объясни выделенный фрагмент.';
+        const width = viewerImage.naturalWidth;
+        const height = viewerImage.naturalHeight;
+        const cropWidth = Math.round(selection.width * width);
+        const cropHeight = Math.round(selection.height * height);
+        const scale = Math.min(1, 1800 / Math.max(cropWidth, cropHeight));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(cropWidth * scale);
+        canvas.height = Math.round(cropHeight * scale);
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#fff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(viewerImage, Math.round(selection.left * width), Math.round(selection.top * height),
+                          cropWidth, cropHeight, 0, 0, canvas.width, canvas.height);
+        askCrop.disabled = true;
+        canvas.toBlob(blob => {
+            if (!blob) {
+                askCrop.disabled = false;
+                return;
+            }
+            if (!photoViewer.open || isBusy || isRecording || textInput.disabled) return;
+            photoViewer.close();
+            selectPhoto(new File([blob], 'Фрагмент.jpg', {type: 'image/jpeg'}), 'photo');
+            sendPhoto(prompt);
+        }, 'image/jpeg', 0.94);
+    };
 
     function selectPhoto(file, mode) {
         if (!file.size) return setVoiceStatus('Файл пуст.');
@@ -1078,6 +1192,7 @@ HTML_TEMPLATE = """
             return;
         }
         activeVoiceAudio?.pause();
+        activeSourceAudio?.pause();
         clearPhoto();
         sentPhotoUrls.forEach(url => URL.revokeObjectURL(url));
         sentPhotoUrls.clear();
@@ -1274,6 +1389,7 @@ HTML_TEMPLATE = """
         fd.append('defer_audio', '1');
         fd.append('style', styleSelect.value);
         fd.append('mode', mode);
+        if (mode === 'analyze') fd.append('timestamps', '1');
         try {
             const res = await fetch('/api/voice', { method: 'POST', body: fd });
             const data = await res.json();
@@ -1287,7 +1403,7 @@ HTML_TEMPLATE = """
             } else if (data.audio_url) {
                 renderVoice(data.audio_url, data.reply);
             } else if (mode === 'analyze') {
-                showAnalysis(data.user_text, data.reply, data.analysis_id, false);
+                showAnalysis(data.user_text, data.reply, data.analysis_id, false, data.tasks, blob);
             } else {
                 addMessage(data.reply, 'ai');
             }
@@ -1307,8 +1423,52 @@ HTML_TEMPLATE = """
         return data;
     }
 
-    function showAnalysis(transcript, summary, id, showTranscript) {
+    let activeSourceAudio = null;
+
+    function showTaskSources(bubble, tasks, recording) {
+        if (!tasks?.length || !recording) return;
+        const url = URL.createObjectURL(recording);
+        sentPhotoUrls.add(url);
+        const player = new Audio(url);
+        player.controls = true;
+        player.preload = 'metadata';
+        player.hidden = true;
+        let frame = 0;
+        player.addEventListener('pause', () => cancelAnimationFrame(frame));
+        const caption = document.createElement('p');
+        caption.textContent = 'Задачи с фрагментами записи';
+        bubble.append(caption, player);
+        for (const item of tasks) {
+            const button = document.createElement('button');
+            button.className = 'btn btn-clear copy-answer source-task';
+            button.textContent = '▶ ' + fmtTime(item.start) + ' · ' + item.title;
+            button.onclick = async () => {
+                try {
+                    if (activeSourceAudio && activeSourceAudio !== player) activeSourceAudio.pause();
+                    activeVoiceAudio?.pause();
+                    activeSourceAudio = player;
+                    player.pause();
+                    cancelAnimationFrame(frame);
+                    player.hidden = false;
+                    player.currentTime = Math.max(0, item.start - 0.15);
+                    await player.play();
+                    const checkEnd = () => {
+                        if (player.paused || player.ended) return;
+                        if (player.currentTime >= item.end + 0.15) player.pause();
+                        else frame = requestAnimationFrame(checkEnd);
+                    };
+                    frame = requestAnimationFrame(checkEnd);
+                } catch {
+                    setVoiceStatus('Не удалось воспроизвести фрагмент. Попробуйте открыть запись в другом браузере.');
+                }
+            };
+            bubble.appendChild(button);
+        }
+    }
+
+    function showAnalysis(transcript, summary, id, showTranscript, tasks, recording) {
         const bubble = addMessage(summary, 'ai');
+        showTaskSources(bubble, tasks, recording);
         if (showTranscript) {
             const details = document.createElement('details');
             const title = document.createElement('summary');
@@ -1664,6 +1824,7 @@ async def api_voice(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...), session_id: str = Form("default"), token: str = Form(""),
     defer_audio: str = Form("0"), style: str = Form("standard"), mode: str = Form("chat"),
+    timestamps: str = Form("0"),
 ):
     identity = accounts.resolve_identity(accounts.username_by_token(token), session_id)
     allowed, left = accounts.consume_request(identity)
@@ -1679,13 +1840,17 @@ async def api_voice(
             return JSONResponse(status_code=413, content={"error": "Максимальный размер аудио — 20 МБ."})
         with open(temp_in, "wb") as f:
             f.write(audio)
-        user_text = await speech_to_text(temp_in)
+        if mode == "analyze" and timestamps == "1":
+            user_text, summary, tasks = await analyze_audio_sources(temp_in)
+        else:
+            user_text = await speech_to_text(temp_in)
+            summary, tasks = "", []
         if not user_text.strip():
             return JSONResponse(status_code=400, content={"error": "Речь не распознана. Попробуйте ещё раз."})
         if mode == "analyze":
-            summary = await analyze_transcript(user_text)
+            summary = summary or await analyze_transcript(user_text)
             key = voice_library.save(identity, user_text, summary) if identity.startswith("user:") else None
-            return {"user_text": user_text, "reply": summary, "left": left, "analysis_id": key}
+            return {"user_text": user_text, "reply": summary, "left": left, "analysis_id": key, "tasks": tasks}
         reply = await ask_gyert(session_id, user_text, style)
         if defer_audio == "1":
             audio_id = schedule_voice_reply(background_tasks, reply)
