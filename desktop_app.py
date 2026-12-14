@@ -480,7 +480,7 @@ class GyertDesktopApp(ctk.CTk):
         self._open_account_view(self._load_analyses)
 
     def open_shared_chat(self):
-        self._open_account_view(self._load_shared_chat)
+        self._open_account_view(self._load_chats)
 
     def _open_account_view(self, operation):
         if self.is_busy or self.is_recording:
@@ -495,10 +495,38 @@ class GyertDesktopApp(ctk.CTk):
                 return
         self._analysis_worker(operation, login, password)
 
-    def _load_shared_chat(self, login, password):
+    def _load_chats(self, login, password):
         if login:
             self.client.login(login, password)
-        turns = self.client.shared_history()
+        self._ui(self._show_chats, self.client.chats()["items"])
+
+    def _show_chats(self, items):
+        window = ctk.CTkToplevel(self)
+        window.title("Чаты · GyertAI")
+        window.geometry("400x490")
+        window.transient(self)
+        window.grab_set()
+        listing = ctk.CTkScrollableFrame(window)
+        listing.pack(fill="both", expand=True, padx=14, pady=14)
+
+        def select(chat):
+            window.destroy()
+            self._analysis_worker(self._load_shared_chat, chat)
+
+        ctk.CTkButton(listing, text="＋ Новый чат", command=lambda: select(None)).pack(fill="x", pady=5)
+        for item in items:
+            title = ("★ " if item["pinned"] else "") + item["title"]
+            ctk.CTkButton(listing, text=title[:40], anchor="w",
+                          command=lambda key=item["chat"]: select(key)).pack(fill="x", pady=4)
+
+    def _load_shared_chat(self, chat):
+        previous = self.client.chat_id
+        self.client.chat_id = self.client.chats("create")["chat"] if chat is None else chat
+        try:
+            turns = self.client.shared_history()
+        except Exception:
+            self.client.chat_id = previous
+            raise
         self._ui(self._show_shared_chat, turns)
 
     def _show_shared_chat(self, turns):

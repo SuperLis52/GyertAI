@@ -14,6 +14,7 @@ class DesktopClient:
         self.http = requests.Session()
         self.token = ""
         self.shared = False
+        self.chat_id = ""
 
     def login(self, login, password):
         response = self.http.post(urljoin(self.base, "api/account/login"),
@@ -27,12 +28,15 @@ class DesktopClient:
     def analyses(self, operation, **fields):
         return self._post(f"api/analyses/{operation}", {"token": self.token, **fields})
 
+    def chats(self, action="list", **fields):
+        return self._post("api/chats", {"token": self.token, "action": action, **fields})
+
     def shared_history(self):
-        return self._post("api/shared/history", {"token": self.token})["turns"]
+        return self._post("api/shared/history", {"token": self.token, "chat": self.chat_id})["turns"]
 
     def shared_attachment(self, media_id):
         response = self.http.post(urljoin(self.base, "api/shared/attachment"),
-                                  data={"token": self.token, "id": media_id}, timeout=30)
+                                  data={"token": self.token, "id": media_id, "chat": self.chat_id}, timeout=30)
         if not response.ok:
             raise RuntimeError("Вложение недоступно.")
         return response.content
@@ -51,7 +55,7 @@ class DesktopClient:
         return self._post("api/chat_text", {
             "text": text, "session_id": session_id, "style": style,
             "voice": "1" if voice else "0", "defer_audio": "1", "token": self.token,
-            "shared": str(self.shared).lower(),
+            "shared": str(self.shared).lower(), "chat": self.chat_id,
         })
 
     def voice(self, path, session_id, style, mode):
@@ -61,7 +65,7 @@ class DesktopClient:
         with file.open("rb") as stream:
             return self._post("api/voice", {
                 "session_id": session_id, "style": style, "mode": mode, "defer_audio": "1", "token": self.token,
-                "shared": str(self.shared).lower(),
+                "shared": str(self.shared).lower(), "chat": self.chat_id,
             }, {"file": (file.name, stream)})
 
     def audio(self, result, destination):

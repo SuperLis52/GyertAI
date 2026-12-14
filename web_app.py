@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from groq import RateLimitError
 from starlette.background import BackgroundTask
 from ai_core import (
-    ask_gyert,
+    ask_gyert, is_conference_command, CONFERENCE_SPEECH,
     image_url,
     provider_image,
     analyze_transcript,
@@ -29,6 +29,8 @@ from ai_core import AUDIO_ACTIONS
 
 app = FastAPI(title="GyertAI — Web & Station OS")
 app.include_router(hosted_auth.router)
+from documents import router as document_router
+app.include_router(document_router)
 os.makedirs("temp_audio", exist_ok=True)
 app.mount("/audio", StaticFiles(directory="temp_audio"), name="audio")
 
@@ -472,9 +474,40 @@ HTML_TEMPLATE = """
     .recording-wave i { display: block; flex: 1; max-width: 4px; min-width: 2px; height: 3px; border-radius: 5px; background: var(--text); }
     .recording-time { font-variant-numeric: tabular-nums; color: var(--muted); font-size: .85rem; }
     .composer-inner.recording > :not(.recording-ui) { display: none; }
+    dialog {color:var(--text);background:var(--panel);border:1px solid var(--border);border-radius:22px;padding:22px}
+    dialog::backdrop {background:#0007;backdrop-filter:blur(4px)}
+    #library {margin:0;width:min(410px,100vw);height:100dvh;max-height:100dvh;max-width:100vw;border-radius:0 20px 20px 0}
+    .library-row {display:flex;align-items:center;gap:4px;padding:6px 0}
+    .library-row button {font:inherit;color:inherit;background:transparent;border:0;padding:9px;cursor:pointer;border-radius:10px}
+    .library-row button:hover {background:var(--panel-2)}
+    .library-row button:first-child {text-align:left;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #talk {width:100%;height:100%;max-width:none;max-height:none;border:0;border-radius:0;text-align:center}
+    #talk[open] {display:grid;align-content:center;justify-items:center;gap:24px}
+    #orb {width:min(42vw,240px);aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 32% 22%,#fff,#aaa 30%,#222 72%,#888);box-shadow:0 14px 70px #8884}
+    #talk[data-active="true"] #orb {animation:breathe 1.8s ease-in-out infinite alternate}
+    @keyframes breathe {to {transform:scale(1.09) rotate(25deg)}}
+    @media(prefers-reduced-motion:reduce){#talk #orb{animation:none!important}}
+    #talk-caption {max-height:25vh;overflow:auto;max-width:640px;white-space:pre-wrap}
+    #library .field, #profile .field {width:100%;margin-block:5px}
+    #profile textarea {min-height:84px;resize:vertical}
+    #library h2 {margin:0}
+    @media(max-width:600px){.topbar .brand-name{display:none}.top-btns{gap:4px}.top-btns .btn{padding:7px}}
 </style>
 </head>
 <body>
+<dialog id="library">
+    <div class="library-row"><h2 style="flex:1">Чаты</h2><button aria-label="Закрыть историю" onclick="this.closest('dialog').close()">✕</button></div>
+    <input class="field" id="find-chat" placeholder="Поиск по сообщениям" type="search">
+    <button class="btn btn-live" onclick="createConversation()">＋ Новый чат</button>
+    <div id="chat-list" aria-live="polite"></div>
+</dialog>
+<dialog id="talk">
+    <div id="orb"></div>
+    <strong id="talk-status" aria-live="polite">Нажмите «Говорить»</strong>
+    <div id="talk-caption"></div>
+    <div><button class="btn btn-live" id="talk-start" onclick="talkAction()">Говорить</button>
+    <button class="btn btn-clear" onclick="document.getElementById('talk').close()">Закрыть</button></div>
+</dialog>
 <header class="topbar">
     <div class="brand">
         <!--{{BRAND_LOGO}}-->
@@ -483,6 +516,7 @@ HTML_TEMPLATE = """
         </div>
     </div>
     <div class="top-btns">
+        <button class="btn btn-clear" onclick="showLibrary()">Чаты</button>
         <button class="btn btn-clear" onclick="clearChat()">Новый чат</button>
         <button class="btn btn-clear" onclick="openAccount()">Аккаунт</button>
         <a class="btn btn-clear btn-help" href="https://t.me/skyp_t0n" target="_blank" rel="noopener">Поддержка</a>
@@ -495,6 +529,8 @@ HTML_TEMPLATE = """
         <h1>Чем помочь?</h1>
         <p>Обсудите идею, разберите материал или превратите голосовую запись в план действий.</p>
         <div class="suggestions">
+            <button class="btn btn-clear" onclick="preparePrompt('/search ')">Найти источники</button>
+            <button class="btn btn-clear" onclick="preparePrompt('/draw ')">Создать картинку</button>
             <button class="btn btn-clear" onclick="preparePrompt('Помоги мне продумать идею. Сначала задай несколько уточняющих вопросов.')">Продумать идею</button>
             <button class="btn btn-clear" onclick="choosePhoto('photo')">Разобрать фото</button>
             <button class="btn btn-clear" onclick="document.getElementById('analysis-file').click()">Задачи из аудио</button>
@@ -509,6 +545,7 @@ HTML_TEMPLATE = """
         <details class="settings-menu">
             <summary class="btn btn-clear">Настройки</summary>
             <div class="attachment-options">
+                <button class="btn btn-clear" onclick="startTalk()">Голосовой режим</button>
                 <button class="btn btn-clear" id="theme-switch" type="button" onclick="toggleTheme()">Тема</button>
                 <select id="chat-style" aria-label="Стиль общения" onchange="localStorage.setItem('gyert_style', this.value)">
                     <option value="standard">Обычный</option><option value="casual">Неформальный</option><option value="brief">Коротко</option>
@@ -519,7 +556,7 @@ HTML_TEMPLATE = """
             </div>
         </details>
         <input type="file" id="photo-file" accept="image/jpeg,image/png,image/webp" hidden onchange="attachPhoto(this)">
-        <input type="file" id="attachment-file" accept="image/jpeg,image/png,image/webp,audio/*,.ogg,.webm,.m4a,.mp4,.txt,.md" hidden onchange="attachFile(this)">
+        <input type="file" id="attachment-file" accept="image/jpeg,image/png,image/webp,audio/*,.ogg,.webm,.m4a,.mp4,.txt,.md,.pdf,.docx,.csv" hidden onchange="attachFile(this)">
         <input type="file" id="analysis-file" accept="audio/*,.ogg,.webm,.m4a" hidden onchange="analyzeFile(this)">
     </div>
     <div class="photo-attachment" id="photo-attachment" hidden>
@@ -620,6 +657,14 @@ HTML_TEMPLATE = """
             <div class="acc-line"><span>Подписка</span><b id="acc-sub">—</b></div>
             <div class="acc-line"><span>Промокод</span><b id="acc-promo-used">—</b></div>
             <div class="acc-line"><span>Без подписки</span><b>20 запросов в день</b></div>
+            <details id="profile">
+                <summary>Профиль и память</summary>
+                <input class="field" id="nickname" maxlength="48" placeholder="Как к вам обращаться">
+                <input class="field" id="portrait" maxlength="4" placeholder="Аватар · эмодзи или инициалы">
+                <textarea class="field" id="memory" maxlength="1500" placeholder="Что учитывать в ответах во всех ваших чатах?"></textarea>
+                <button class="btn btn-clear" onclick="saveProfile()">Сохранить профиль, тему и стиль</button>
+                <button class="btn btn-clear" onclick="eraseMemory()">Очистить память профиля</button>
+            </details>
             <div id="desktop-password-pane" hidden>
                 <input class="field" id="desktop-password" type="password" minlength="12" maxlength="128"
                        autocomplete="new-password" placeholder="Пароль для Windows (от 12 символов)">
@@ -693,10 +738,26 @@ HTML_TEMPLATE = """
         row.dataset.message = text;
         const avatar = document.createElement('div');
         avatar.className = 'avatar';
-        avatar.innerText = sender === 'user' ? 'ВЫ' : 'AI';
+        avatar.innerText = sender === 'user' ? (document.getElementById('portrait').value || 'ВЫ') : 'AI';
         const bubble = document.createElement('div');
         bubble.className = 'bubble';
         bubble.innerText = text;
+        if (sender === 'ai' && text.includes('Источники\\n')) {
+            const split = text.lastIndexOf('Источники\\n');
+            const links = text.slice(split + 10).trim().split('\\n');
+            if (links.every(link => link.startsWith('https://'))) {
+                bubble.innerText = text.slice(0, split);
+                for (const url of links) {
+                    const source = document.createElement('a');
+                    source.href = url;
+                    source.target = '_blank';
+                    source.rel = 'noopener noreferrer';
+                    source.style.cssText = 'display:block;color:inherit;overflow-wrap:anywhere';
+                    source.textContent = source.hostname || url;
+                    bubble.appendChild(source);
+                }
+            }
+        }
         if (image) {
             const picture = document.createElement('img');
             picture.src = image;
@@ -732,6 +793,7 @@ HTML_TEMPLATE = """
     }
 
     let photo = null;
+    let currentChat = "";
     let sharedChatOpen = false;
     let documentFile = null;
     let pickerMode = 'photo';
@@ -775,13 +837,25 @@ HTML_TEMPLATE = """
         if (!file || isBusy || isRecording || textInput.disabled) return;
         if (/\.(jpe?g|png|webp)$/i.test(file.name)) {
             selectPhoto(file, 'photo');
-        } else if (/\.(txt|md)$/i.test(file.name)) {
-            if (file.size > 24 * 1024) return setVoiceStatus('Выберите текстовый файл до 24 КБ.');
+        } else if (/\.(txt|md|pdf|docx|csv)$/i.test(file.name)) {
+            const extract = /\.(pdf|docx)$/i.test(file.name);
+            if (extract && file.size > 5 * 1024 * 1024) return setVoiceStatus('Документ до 5 МБ.');
+            if (!extract && file.size > 24 * 1024) return setVoiceStatus('Выберите текстовый файл до 24 КБ.');
             try {
-                const text = await file.text();
+                let text;
+                if (extract) {
+                    const fd = new FormData();
+                    fd.append('file', file);
+                    fd.append('token', accToken);
+                    const response = await fetch('/api/document', {method:'POST', body:fd});
+                    const data = await response.json();
+                    if (!response.ok) return setVoiceStatus(data.detail);
+                    text = data.text;
+                    if (data.truncated) setVoiceStatus('В чат попадёт начало документа · 24 КБ текста.');
+                } else text = await file.text();
                 if (!text.trim()) return setVoiceStatus('Текстовый файл пуст.');
                 clearPhoto();
-                documentFile = {name: file.name, text};
+                documentFile = {name: file.name + (extract ? '.txt' : ''), text};
                 document.getElementById('photo-label').textContent = 'Текст · ' + file.name;
                 document.getElementById('pending-photo-button').hidden = true;
                 document.getElementById('photo-attachment').hidden = false;
@@ -793,7 +867,7 @@ HTML_TEMPLATE = """
         } else if (/\.(wav|mp3|m4a|ogg|flac|webm|mp4|mpeg|mpga)$/i.test(file.name)) {
             analyzeFile({files: [file], value: ''});
         } else {
-            setVoiceStatus('Поддерживаются фото, аудио и файлы TXT/Markdown.');
+            setVoiceStatus('Поддерживаются фото, аудио и файлы TXT, Markdown, CSV, PDF и DOCX.');
         }
     }
 
@@ -992,7 +1066,7 @@ HTML_TEMPLATE = """
         document.getElementById('welcome').hidden = false;
     }
 
-    async function openSharedChat() {
+    async function openSharedChat(chat = "", title = "Общий диалог") {
         if (isBusy || isRecording || textInput.disabled) return;
         if (!accToken) {
             openAccount();
@@ -1003,13 +1077,17 @@ HTML_TEMPLATE = """
         setInputEnabled(false);
         try {
             const response = await fetch('/api/shared/history', {
-                method: 'POST', body: new URLSearchParams({token}),
+                method: 'POST', body: new URLSearchParams({token, chat}),
             });
             const data = await response.json();
             if (!response.ok) throw new Error(data.detail || 'Не удалось открыть общий диалог.');
             if (accToken !== token) return;
             clearVisibleConversation();
+            currentChat = chat;
             sharedChatOpen = true;
+            localStorage.setItem('gyert_current', chat);
+            document.getElementById('shared-chat-label').textContent = title;
+            document.getElementById('library').close();
             document.getElementById('shared-chat-label').hidden = false;
             for (const turn of data.turns) {
                 const bubble = addMessage(turn.user_text, 'user');
@@ -1040,7 +1118,7 @@ HTML_TEMPLATE = """
             button.disabled = true;
             try {
                 const response = await fetch('/api/shared/attachment', {
-                    method: 'POST', body: new URLSearchParams({token, id: turn.media_id}),
+                    method: 'POST', body: new URLSearchParams({token, chat: currentChat, id: turn.media_id}),
                 });
                 if (!response.ok) throw new Error('Вложение недоступно.');
                 const blob = await response.blob();
@@ -1145,7 +1223,7 @@ HTML_TEMPLATE = """
         if (previousHint) fd.append('previous_hint', previousHint);
         fd.append('session_id', sessionId);
         fd.append('token', accToken);
-        if (sharedChatOpen) fd.append('shared', 'true');
+        if (sharedChatOpen) { fd.append('shared', 'true'); fd.append('chat', currentChat); }
         const response = await fetch('/api/photo', {method: 'POST', body: fd});
         const result = await response.json();
         if (!response.ok) throw new Error(result.error);
@@ -1306,6 +1384,11 @@ HTML_TEMPLATE = """
         }
 
         const audio = new Audio(audioUrl);
+        if (talk.open && !isRecording && target === chatInner.lastElementChild?.querySelector(".bubble")) {
+            activeVoiceAudio?.pause();
+            activeVoiceAudio = audio;
+            audio.play().catch(() => setVoiceStatus('Нажмите воспроизведение в чате'));
+        }
         const paint = () => {
             const ratio = audio.duration ? audio.currentTime / audio.duration : 0;
             const lit = Math.round(ratio * bars.length);
@@ -1328,6 +1411,7 @@ HTML_TEMPLATE = """
         audio.ontimeupdate = () => { time.innerText = fmtTime(audio.currentTime); paint(); };
         audio.onloadedmetadata = () => { time.innerText = fmtTime(audio.duration); paint(); };
         audio.onended = () => {
+            if (talk.open) updateTalk("");
             audio.currentTime = 0;
             time.innerText = fmtTime(audio.duration);
             paint();
@@ -1361,6 +1445,11 @@ HTML_TEMPLATE = """
     }
 
     async function clearChat() {
+        if (accToken && !isBusy && !isRecording && !textInput.disabled) return createConversation();
+        return clearLocal();
+    }
+
+    async function clearLocal() {
         if (isBusy || isRecording || textInput.disabled) return;
         if (sharedChatOpen) {
             sharedChatOpen = false;
@@ -1416,7 +1505,7 @@ HTML_TEMPLATE = """
             fd.append('attachment_text', attachment.text);
             fd.append('attachment_name', attachment.name);
         }
-        if (sharedChatOpen) fd.append('shared', 'true');
+        if (sharedChatOpen) { fd.append('shared', 'true'); fd.append('chat', currentChat); }
         fd.append('session_id', sessionId);
         fd.append('token', accToken);
         fd.append('voice', voiceToggle.checked ? '1' : '0');
@@ -1426,6 +1515,7 @@ HTML_TEMPLATE = """
             const res = await fetch('/api/chat_text', { method: 'POST', body: fd });
             const data = await res.json();
             hideTyping();
+            if (data.detail && !data.error) data.error = data.detail;
             if (data.error) {
                 addMessage("Ошибка: " + data.error, 'ai');
             } else if (data.audio_id) {
@@ -1447,6 +1537,7 @@ HTML_TEMPLATE = """
 
     // --- Голосовой режим без полноэкранных окон ---------------------------
     function setVoiceStatus(text) {
+        if (talk.open) updateTalk(text);
         voiceStatus.innerText = text;
     }
 
@@ -1574,11 +1665,12 @@ HTML_TEMPLATE = """
         fd.append('defer_audio', '1');
         fd.append('style', styleSelect.value);
         fd.append('mode', mode);
-        if (sharedChatOpen) fd.append('shared', 'true');
+        if (sharedChatOpen) { fd.append('shared', 'true'); fd.append('chat', currentChat); }
         if (mode === 'analyze') fd.append('timestamps', '1');
         try {
             const res = await fetch('/api/voice', { method: 'POST', body: fd });
             const data = await res.json();
+            if (data.detail && !data.error) data.error = data.detail;
             if (data.error) {
                 setVoiceStatus('⚠️ ' + data.error);
                 return;
@@ -1717,6 +1809,7 @@ HTML_TEMPLATE = """
         note.className = 'audio-note';
         note.setAttribute('role', 'status');
         note.textContent = 'Готовлю озвучку…';
+        if (talk.open) document.getElementById('talk-caption').textContent = bubble.parentElement.dataset.message || '';
         bubble.appendChild(note);
         try {
             const audioUrl = await waitForVoice(audioId);
@@ -1724,6 +1817,7 @@ HTML_TEMPLATE = """
             if (bubble.isConnected) renderVoice(audioUrl, '', bubble);
         } catch (e) {
             note.textContent = e.message;
+            if (talk.open) updateTalk(e.message);
         }
     }
 
@@ -1733,7 +1827,7 @@ HTML_TEMPLATE = """
             const response = await fetch('/api/voice/audio/' + id, { cache: 'no-store' });
             if (response.ok && response.status !== 202) return (await response.json()).audio_url;
             if (response.status !== 202) break;
-            await new Promise(resolve => setTimeout(resolve, 750));
+            await new Promise(resolve => setTimeout(resolve, 400));
         }
         throw new Error('Не удалось подготовить звук. Текст ответа уже в чате.');
     }
@@ -1769,6 +1863,7 @@ HTML_TEMPLATE = """
         accToken = token;
         localStorage.setItem('gyert_token', token);
         await loadAccount();
+        await openSharedChat();
         accMsg('Вы вошли в аккаунт.', true);
     }
 
@@ -1844,7 +1939,7 @@ HTML_TEMPLATE = """
         if (!accToken) { accShowGuest(); return; }
         try {
             const data = await accPost('/api/account/state', { token: accToken });
-            if (data.username) { accShowUser(data); } else { accForget(); }
+            if (data.username) { accShowUser(data); await restoreProfile(); } else { accForget(); }
         } catch (e) {
             accShowGuest();
         }
@@ -1856,6 +1951,8 @@ HTML_TEMPLATE = """
             document.getElementById('shared-chat-label').hidden = true;
             clearVisibleConversation();
         }
+        localStorage.removeItem('gyert_current');
+        for (const field of document.querySelectorAll('#profile input,#profile textarea')) field.value = '';
         accToken = '';
         localStorage.removeItem('gyert_token');
         accShowGuest();
@@ -1879,6 +1976,7 @@ HTML_TEMPLATE = """
         if (!data.ok) { accMsg(data.error, false); return; }
         accToken = data.token;
         localStorage.setItem('gyert_token', accToken);
+        await openSharedChat();
         accMsg('Аккаунт создан — добро пожаловать!', true);
         loadAccount();
     }
@@ -1891,6 +1989,7 @@ HTML_TEMPLATE = """
         if (!data.ok) { accMsg(data.error, false); return; }
         accToken = data.token;
         localStorage.setItem('gyert_token', accToken);
+        await openSharedChat();
         accMsg('Вы вошли в аккаунт.', true);
         loadAccount();
     }
@@ -1950,6 +2049,8 @@ HTML_TEMPLATE = """
             }
         } catch (e) {}
     }
+    // Library and voice controls
+    /*GYERT_CONTROLS*/
     initMiniApp();
     finishHostedSignIn();
 </script>
@@ -1966,6 +2067,8 @@ def _render_page(app_mode: bool = False) -> str:
     прежний светящийся круг.
     """
     page = HTML_TEMPLATE.replace("{{APP_MODE}}", "true" if app_mode else "false")
+    from pathlib import Path
+    page = page.replace("/*GYERT_CONTROLS*/", Path(__file__).with_name("controls.js").read_text(encoding="utf-8"))
     telegram_sdk = (
         '<script src="https://telegram.org/js/telegram-web-app.js"></script>'
         if app_mode else ""
@@ -2033,14 +2136,38 @@ def shared_owner(token: str) -> str:
     return owner
 
 
+def chat_scope(token, chat):
+    scope = shared_chat.resolve(shared_owner(token), chat)
+    if scope is None:
+        raise HTTPException(404, "Чат недоступен")
+    return scope
+
+
+@app.post("/api/chats")
+def chats(token: str = Form(""), action: str = Form("list"), chat: str = Form(""),
+          title: str = Form(""), query: str = Form("")):
+    try:
+        return shared_chat.manage(shared_owner(token), action, chat, title, query[:120])
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post("/api/preferences")
+def preferences(token: str = Form(""), save: bool = Form(False), nickname: str = Form(""),
+                avatar: str = Form(""), style: str = Form("standard"), theme: str = Form("light"),
+                memory: str = Form("")):
+    values = (nickname[:48], avatar[:4], style[:24], theme[:8], memory[:1500]) if save else None
+    return shared_chat.preferences(shared_owner(token), values)
+
+
 @app.post("/api/shared/history")
-async def api_shared_history(token: str = Form("")):
-    return {"turns": await asyncio.to_thread(shared_chat.history, shared_owner(token))}
+async def api_shared_history(token: str = Form(""), chat: str = Form("")):
+    return {"turns": await asyncio.to_thread(shared_chat.history, chat_scope(token, chat))}
 
 
 @app.post("/api/shared/attachment")
-async def api_shared_attachment(token: str = Form(""), id: str = Form("")):
-    media = await asyncio.to_thread(shared_chat.attachment, shared_owner(token), id)
+async def api_shared_attachment(token: str = Form(""), chat: str = Form(""), id: str = Form("")):
+    media = await asyncio.to_thread(shared_chat.attachment, chat_scope(token, chat), id)
     if media is None:
         raise HTTPException(status_code=404, detail="Вложение недоступно.")
     _, content_type, content = media
@@ -2053,6 +2180,9 @@ async def shared_answer(owner, text, history_text, style, attachment=None):
     lock = _shared_locks.setdefault(owner, asyncio.Lock())
     async with lock:
         context = await asyncio.to_thread(shared_chat.model_context, owner)
+        profile = await asyncio.to_thread(shared_chat.preferences, owner.split("/")[0])
+        if profile and not is_conference_command(text) and not text.startswith("/search "):
+            text = f"Имя пользователя: {profile['nickname']}. Его предпочтения: {profile['memory']}\\n{text}"
         reply = await ask_gyert("shared:" + owner, text, style, context=context)
         await asyncio.to_thread(shared_chat.store, owner, history_text, reply, attachment)
         return reply
@@ -2063,9 +2193,9 @@ async def api_chat_text(
     background_tasks: BackgroundTasks,
     text: str = Form(...), session_id: str = Form("default"), token: str = Form(""),
     voice: str = Form("0"), defer_audio: str = Form("0"), style: str = Form("standard"),
-    shared: bool = Form(False), attachment_text: str = Form(""), attachment_name: str = Form(""),
+    chat: str = Form(""), shared: bool = Form(False), attachment_text: str = Form(""), attachment_name: str = Form(""),
 ):
-    owner = shared_owner(token) if shared else None
+    owner = chat_scope(token, chat) if shared else None
     if len(attachment_text.encode("utf-8")) > 24 * 1024:
         return JSONResponse(status_code=413, content={"error": "Выберите текстовый файл до 24 КБ."})
     identity = accounts.resolve_identity(accounts.username_by_token(token), session_id)
@@ -2122,8 +2252,8 @@ async def api_chat_text(
 @app.post("/api/photo")
 async def api_photo(file: UploadFile = File(...), text: str = Form(""), mode: str = Form("photo"),
                     token: str = Form(""), session_id: str = Form("default"), previous_hint: str = Form(""),
-                    shared: bool = Form(False)):
-    owner = shared_owner(token) if shared else None
+                    chat: str = Form(""), shared: bool = Form(False)):
+    owner = chat_scope(token, chat) if shared else None
     if mode not in {"photo", "study", "hint"} or len(text) > 2000 or len(previous_hint) > 1800:
         return JSONResponse(status_code=400, content={"error": "Выберите режим и запрос до 2000 символов."})
     raw = await file.read(MAX_IMAGE_BYTES + 1)
@@ -2158,9 +2288,9 @@ async def api_voice(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...), session_id: str = Form("default"), token: str = Form(""),
     defer_audio: str = Form("0"), style: str = Form("standard"), mode: str = Form("chat"),
-    timestamps: str = Form("0"), shared: bool = Form(False),
+    timestamps: str = Form("0"), chat: str = Form(""), shared: bool = Form(False),
 ):
-    owner = shared_owner(token) if shared else None
+    owner = chat_scope(token, chat) if shared else None
     identity = accounts.resolve_identity(accounts.username_by_token(token), session_id)
     allowed, left = accounts.consume_request(identity)
     if not allowed:
@@ -2236,7 +2366,15 @@ def schedule_voice_reply(background_tasks: BackgroundTasks, reply: str) -> str:
     audio_id = uuid.uuid4().hex
     with open(os.path.join("temp_audio", f"{audio_id}.pending"), "x"):
         pass
-    background_tasks.add_task(synthesize_voice_reply, audio_id, reply)
+    if reply == CONFERENCE_SPEECH:
+        from pathlib import Path
+        import shutil
+        recording = Path(__file__).with_name("assets") / "greeting.mp3"
+        if recording.exists():
+            shutil.copyfile(recording, os.path.join("temp_audio", f"{audio_id}.mp3"))
+            os.remove(os.path.join("temp_audio", f"{audio_id}.pending"))
+            return audio_id
+    background_tasks.add_task(synthesize_voice_reply, audio_id, reply.split("\n\nИсточники\n")[0])
     return audio_id
 
 

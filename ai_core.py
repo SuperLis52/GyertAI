@@ -311,10 +311,10 @@ def _search_duckduckgo(query: str) -> list:
     }))
     found = []
     if data.get("AbstractText"):
-        found.append(f"{data.get('Heading') or query}: {data['AbstractText']}")
+        found.append(f"{data.get('Heading') or query}: {data['AbstractText']} {data.get('AbstractURL', '')}")
     for topic in data.get("RelatedTopics", []):
         if isinstance(topic, dict) and topic.get("Text"):
-            found.append(topic["Text"])
+            found.append(topic["Text"] + " " + topic.get("FirstURL", ""))
     return found
 
 def _search_wikipedia(query: str) -> list:
@@ -325,7 +325,7 @@ def _search_wikipedia(query: str) -> list:
     found = []
     for item in data.get("query", {}).get("search", [])[:3]:
         snippet = re.sub(r"<[^>]+>", "", item.get("snippet", ""))
-        found.append(f"{item.get('title')}: {snippet}")
+        found.append(f"{item.get('title')}: {snippet} https://ru.wikipedia.org/?curid={item.get('pageid')}")
     return found
 
 def web_search(query: str, limit: int = 6) -> str:
@@ -441,13 +441,17 @@ async def ask_gyert(session_id: str, user_text: str, style: str = "standard", *,
     history = _trim(history)
 
     loop = asyncio.get_event_loop()
-    reply = await loop.run_in_executor(None, _chat, history)
+    explicit_search = user_text.strip().lower().startswith("/search ")
+    reply = ("[[SEARCH: " + user_text.strip()[8:250] + "]]" if explicit_search
+             else await loop.run_in_executor(None, _chat, history))
+    sources = []
 
     # Модель сама просит поиск, когда своих знаний не хватает: ищем и отвечаем заново.
     search_query = SEARCH_MARKER.search(reply)
     if search_query:
         results = await loop.run_in_executor(None, web_search, search_query.group(1))
         if results:
+            sources = list(dict.fromkeys(re.findall(r"https://[^\s<>]+", results)))[:5]
             follow_up = history + [
                 {"role": "assistant", "content": reply},
                 {"role": "user", "content": (
@@ -461,7 +465,9 @@ async def ask_gyert(session_id: str, user_text: str, style: str = "standard", *,
         for fact in REMEMBER_MARKER.findall(reply):
             add_fact(session_id, fact)
 
-    answer = _clean(reply) or "Готово."
+    answer = _clean(reply) or ("Не нашёл доступных источников. Уточните запрос." if search_query else "Готово.")
+    if sources:
+        answer += "\n\nИсточники\n" + "\n".join(sources)
 
     history.append({"role": "assistant", "content": answer})
     if context is None:

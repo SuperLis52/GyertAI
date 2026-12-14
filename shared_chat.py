@@ -21,6 +21,13 @@ def _database():
             media_type TEXT, media {attachment_type}
         )""")
         conn.execute("CREATE INDEX IF NOT EXISTS shared_by_owner ON shared_turns(owner, seq)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS conversations (
+            owner TEXT NOT NULL, chat TEXT NOT NULL, scope TEXT UNIQUE NOT NULL,
+            title TEXT NOT NULL, pinned INTEGER DEFAULT 0, PRIMARY KEY(owner,chat)
+        )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS preferences (
+            owner TEXT PRIMARY KEY, nickname TEXT, avatar TEXT, style TEXT, theme TEXT, memory TEXT
+        )""")
         with conn:
             yield conn
     finally:
@@ -31,6 +38,13 @@ def store(owner, user_text, reply, attachment=None):
     media_id = uuid.uuid4().hex if attachment else None
     filename, content_type, content = attachment or (None, None, None)
     with _database() as conn:
+        if "/" in owner:
+            lock = " FOR UPDATE" if storage.POSTGRES else ""
+            if not conn.execute("SELECT chat FROM conversations WHERE scope=?" + lock, (owner,)).fetchone():
+                raise ValueError("Чат удалён")
+            conn.execute("UPDATE conversations SET title=? WHERE scope=? AND title=? "
+                         "AND NOT EXISTS (SELECT 1 FROM shared_turns WHERE owner=?)",
+                         (" ".join(user_text.split())[:55] or filename or "Диалог", owner, "Новый чат", owner))
         conn.execute(
             "INSERT INTO shared_turns(owner,user_text,reply,media_id,media_name,media_type,media) "
             "VALUES (?,?,?,?,?,?,?)", (owner, user_text, reply, media_id, filename, content_type, content),
@@ -86,3 +100,61 @@ def attachment(owner, media_id):
             (owner, media_id),
         ).fetchone()
     return (row["media_name"], row["media_type"], row["media"]) if row else None
+
+def resolve(owner, chat):
+    if not chat:
+        return owner
+    with _database() as db:
+        row = db.execute("SELECT scope FROM conversations WHERE owner=? AND chat=?", (owner, chat)).fetchone()
+        return row["scope"] if row else None
+
+
+def manage(owner, action, chat="", title="", query=""):
+    title = title.strip()[:80]
+    with _database() as db:
+        db.execute("INSERT INTO conversations(owner,chat,scope,title) VALUES (?,?,?,?) "
+                   "ON CONFLICT(owner,chat) DO NOTHING", (owner, "", owner, "Общий диалог"))
+        if action == "create":
+            chat = uuid.uuid4().hex
+            db.execute("INSERT INTO conversations(owner,chat,scope,title) VALUES (?,?,?,?)",
+                       (owner, chat, owner + "/" + chat, title or "Новый чат"))
+        elif action == "rename" and title:
+            db.execute("UPDATE conversations SET title=? WHERE owner=? AND chat=?", (title, owner, chat))
+        elif action == "pin":
+            db.execute("UPDATE conversations SET pinned=1-pinned WHERE owner=? AND chat=?", (owner, chat))
+        elif action == "delete":
+            if storage.POSTGRES:
+                db.execute("SELECT scope FROM conversations WHERE owner=? AND chat=? FOR UPDATE",
+                           (owner, chat)).fetchone()
+            db.execute("DELETE FROM shared_turns WHERE owner IN "
+                       "(SELECT scope FROM conversations WHERE owner=? AND chat=?)", (owner, chat))
+            db.execute("DELETE FROM conversations WHERE owner=? AND chat=?", (owner, chat))
+        elif action != "list":
+            raise ValueError("Некорректное действие")
+        rows = db.execute("""
+            SELECT c.chat, c.title, c.pinned, MAX(t.seq) AS latest
+            FROM conversations c LEFT JOIN shared_turns t ON c.scope=t.owner
+            WHERE c.owner=? GROUP BY c.chat,c.title,c.pinned
+            ORDER BY c.pinned DESC, COALESCE(MAX(t.seq),0) DESC
+        """, (owner,)).fetchall()
+        found = set()
+        if query:
+            query = query.casefold()
+            for item in db.execute("SELECT c.chat,t.user_text,t.reply FROM conversations c "
+                                   "JOIN shared_turns t ON c.scope=t.owner WHERE c.owner=?", (owner,)).fetchall():
+                if query in (item["user_text"] + " " + item["reply"]).casefold():
+                    found.add(item["chat"])
+        return {"chat": chat, "items": [dict(row) for row in rows
+                if query in row["title"].casefold() or row["chat"] in found]}
+
+
+def preferences(owner, values=None):
+    with _database() as db:
+        if values is not None:
+            db.execute("""INSERT INTO preferences(owner,nickname,avatar,style,theme,memory)
+                VALUES (?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET nickname=excluded.nickname,
+                avatar=excluded.avatar,style=excluded.style,theme=excluded.theme,memory=excluded.memory""",
+                (owner, *values))
+        row = db.execute("SELECT nickname,avatar,style,theme,memory FROM preferences WHERE owner=?",
+                         (owner,)).fetchone()
+        return dict(row) if row else {}
