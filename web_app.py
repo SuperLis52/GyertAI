@@ -409,6 +409,52 @@ HTML_TEMPLATE = """
     .quiz label { display: block; padding: 4px; cursor: pointer; }
     .quiz label input { margin-right: 6px; }
     .quiz p { margin-top: 8px; }
+    :root {
+        --bg: #fff; --panel: #fff; --panel-2: #f5f5f5; --border: #dedede;
+        --text: #171717; --muted: #565656; --faint: #696969; --accent: #262626;
+    }
+    :root[data-theme="dark"] {
+        --bg: #151515; --panel: #151515; --panel-2: #242424; --border: #404040;
+        --text: #f4f4f4; --muted: #bfbfbf; --faint: #aaa; --accent: #ececec;
+    }
+    .brand-logo, .welcome-logo { filter: grayscale(1); }
+    .welcome-logo { width: 52px; height: 52px; margin-bottom: 5px; }
+    .suggestions .btn, :is(.row.ai .avatar, .row.user .bubble, #mic-btn),
+    [data-theme="dark"] :is(.row.user .bubble, .suggestions .btn) {
+        background: var(--panel-2); color: var(--text); border-color: var(--border);
+    }
+    [data-theme="dark"] :is(.icon-btn, .btn-live, .voice-play) { color: #171717; }
+    [data-theme="dark"] #mic-btn { color: var(--text); }
+    .composer-inner { background: var(--panel); box-shadow: none; padding-left: 8px; }
+    .composer-inner:focus-within { border-color: var(--faint); box-shadow: none; }
+    .btn-clear:hover { color: var(--text); border-color: var(--faint); background: var(--panel-2); }
+    .switch-track { background: var(--panel-2); }
+    .switch input:checked + .switch-track .switch-thumb { background: var(--panel); }
+    .voice-wave i { background: var(--border); }
+    .attachment-menu { position: relative; flex: 0 0 auto; }
+    .attachment-menu > summary { cursor: pointer; list-style: none; color: var(--text); background: var(--panel-2); border-radius: 12px; font-size: 1.4rem; width: 40px; height: 40px; display: grid; place-items: center; }
+    .attachment-menu > summary::-webkit-details-marker { display: none; }
+    .attachment-options { position: absolute; bottom: calc(100% + 10px); left: 0; width: max-content; min-width: 175px; padding: 5px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); z-index: 4; }
+    .attachment-options button { display: block; width: 100%; text-align: left; margin: 2px 0; }
+    .photo-attachment:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+    .attachment-thumb { width: 54px; height: 54px; object-fit: cover; border-radius: 10px; }
+    .attachment-image { cursor: zoom-in; display: block; background: transparent; padding: 0; border: 0; max-width: 100%; }
+    .attachment-image img { max-height: 260px; object-fit: contain; }
+    .attachment-image[hidden] { display: none; }
+    .media-dialog { margin: auto; max-width: min(94vw, 880px); max-height: 92dvh; padding: 15px; border: 1px solid var(--border); border-radius: 16px; background: var(--panel); color: var(--text); }
+    .media-dialog::backdrop { background: #000a; }
+    .media-dialog :is(img,video) { display: block; max-width: 100%; max-height: 72dvh; object-fit: contain; margin: auto; }
+    .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+    .settings-menu { position: relative; }
+    .settings-menu > summary { cursor: pointer; list-style: none; }
+    .settings-menu > summary::-webkit-details-marker { display: none; }
+    .settings-menu .attachment-options select { margin: 4px; width: calc(100% - 8px); }
+    .recording-ui { flex: 1; min-width: 0; align-items: center; gap: 10px; }
+    .recording-ui:not([hidden]) { display: flex; }
+    .recording-wave { display: flex; align-items: center; justify-content: space-between; gap: 3px; flex: 1; height: 42px; overflow: hidden; }
+    .recording-wave i { display: block; flex: 1; max-width: 4px; min-width: 2px; height: 3px; border-radius: 5px; background: var(--text); }
+    .recording-time { font-variant-numeric: tabular-nums; color: var(--muted); font-size: .85rem; }
+    .composer-inner.recording > :not(.recording-ui) { display: none; }
 </style>
 </head>
 <body>
@@ -443,24 +489,44 @@ HTML_TEMPLATE = """
 
 <div class="composer">
     <div class="chat-settings">
-        <button class="btn btn-clear" id="theme-switch" type="button" onclick="toggleTheme()">Тема</button>
-        <select id="chat-style" aria-label="Стиль общения" onchange="localStorage.setItem('gyert_style', this.value)">
-            <option value="standard">Обычный</option><option value="casual">Неформальный</option><option value="brief">Коротко</option>
-        </select>
-        <button class="btn btn-clear" type="button" onclick="document.getElementById('analysis-file').click()">Разобрать аудио</button>
-        <button class="btn btn-clear" type="button" onclick="showAnalysisHistory()">История разборов</button>
-        <button class="btn btn-clear" type="button" onclick="choosePhoto('photo')">Прикрепить фото</button>
+        <details class="settings-menu">
+            <summary class="btn btn-clear">Настройки</summary>
+            <div class="attachment-options">
+                <button class="btn btn-clear" id="theme-switch" type="button" onclick="toggleTheme()">Тема</button>
+                <select id="chat-style" aria-label="Стиль общения" onchange="localStorage.setItem('gyert_style', this.value)">
+                    <option value="standard">Обычный</option><option value="casual">Неформальный</option><option value="brief">Коротко</option>
+                </select>
+                <button class="btn btn-clear" type="button" onclick="showAnalysisHistory()">История разборов</button>
+                <button class="btn btn-clear" type="button" onclick="exportConversation()">Скачать диалог</button>
+            </div>
+        </details>
         <input type="file" id="photo-file" accept="image/jpeg,image/png,image/webp" hidden onchange="attachPhoto(this)">
+        <input type="file" id="attachment-file" accept="image/jpeg,image/png,image/webp,audio/*,.ogg,.webm,.m4a,.mp4,.txt,.md" hidden onchange="attachFile(this)">
         <input type="file" id="analysis-file" accept="audio/*,.ogg,.webm,.m4a" hidden onchange="analyzeFile(this)">
     </div>
     <div class="photo-attachment" id="photo-attachment" hidden>
+        <button class="attachment-image" id="pending-photo-button" type="button" aria-label="Открыть прикреплённое фото"><img id="pending-photo" class="attachment-thumb" alt=""></button>
         <span id="photo-label"></span>
-        <button class="btn btn-clear" type="button" onclick="clearPhoto()">Убрать фото</button>
+        <button class="btn btn-clear" type="button" onclick="clearPhoto()">Убрать</button>
     </div>
     <div class="composer-inner">
+        <details class="attachment-menu" id="attachment-menu">
+            <summary aria-label="Добавить вложение" title="Добавить вложение">+</summary>
+            <div class="attachment-options">
+                <button class="btn btn-clear" type="button" onclick="openCamera()">Сделать фото</button>
+                <button class="btn btn-clear" type="button" onclick="choosePhoto('photo')">Из галереи</button>
+                <button class="btn btn-clear" type="button" onclick="chooseFile()">Прикрепить файл</button>
+                <button class="btn btn-clear" type="button" onclick="document.getElementById('attachment-menu').open = false; document.getElementById('analysis-file').click()">Разобрать аудио</button>
+            </div>
+        </details>
         <input type="text" id="text-input" aria-label="Сообщение" placeholder="Напишите сообщение…" onkeydown="if(event.key==='Enter' && !event.isComposing) sendText()">
         <button class="icon-btn" id="mic-btn" onclick="toggleVoice()" aria-label="Записать голосовое сообщение" aria-pressed="false" title="Записать голосовое сообщение">🎙</button>
         <button class="icon-btn" onclick="sendText()" aria-label="Отправить">↑</button>
+        <div class="recording-ui" id="recording-ui" hidden>
+            <span class="recording-time" id="recording-time">0:00</span>
+            <div class="recording-wave" id="recording-wave" aria-hidden="true"></div>
+            <button class="btn btn-clear" type="button" id="stop-recording" onclick="toggleVoice()">Стоп</button>
+        </div>
     </div>
     <div class="composer-hud">
         <label class="switch" title="Если включено, ответ приходит голосовым сообщением">
@@ -471,6 +537,21 @@ HTML_TEMPLATE = """
         <span id="voice-status" role="status"></span>
     </div>
 </div>
+
+<dialog id="photo-viewer" class="media-dialog">
+    <img id="viewer-photo" alt="Вложенное фото">
+    <div class="dialog-actions">
+        <a class="btn btn-clear" id="download-photo" download>Скачать фото</a>
+        <form method="dialog"><button class="btn btn-clear">Закрыть</button></form>
+    </div>
+</dialog>
+<dialog id="camera-dialog" class="media-dialog" aria-label="Камера">
+    <video id="camera-video" autoplay muted playsinline></video>
+    <div class="dialog-actions">
+        <form method="dialog"><button class="btn btn-clear">Отмена</button></form>
+        <button class="btn btn-clear" type="button" onclick="takePhoto()">Снять</button>
+    </div>
+</dialog>
 
 <div class="modal-backdrop" id="acc-modal">
     <div class="modal">
@@ -573,6 +654,7 @@ HTML_TEMPLATE = """
         document.getElementById('welcome').hidden = true;
         const row = document.createElement('div');
         row.className = 'row ' + sender;
+        row.dataset.message = text;
         const avatar = document.createElement('div');
         avatar.className = 'avatar';
         avatar.innerText = sender === 'user' ? 'ВЫ' : 'AI';
@@ -614,24 +696,94 @@ HTML_TEMPLATE = """
     }
 
     let photo = null;
+    let documentFile = null;
     let pickerMode = 'photo';
+    const sentPhotoUrls = new Set();
+    const photoViewer = document.getElementById('photo-viewer');
+    const cameraDialog = document.getElementById('camera-dialog');
+    const cameraVideo = document.getElementById('camera-video');
+    let cameraStream = null;
+    textInput.addEventListener('paste', event => {
+        if (isBusy || isRecording || textInput.disabled) return;
+        const image = [...event.clipboardData.files].find(file =>
+            ['image/png', 'image/jpeg', 'image/webp'].includes(file.type));
+        if (image) {
+            event.preventDefault();
+            selectPhoto(image, 'photo');
+        }
+    });
+
+    function chooseFile() {
+        if (isBusy || isRecording || textInput.disabled) return;
+        document.getElementById('attachment-menu').open = false;
+        document.getElementById('attachment-file').click();
+    }
+
     function choosePhoto(mode) {
         if (isBusy || isRecording || textInput.disabled) return;
         pickerMode = mode;
+        document.getElementById('attachment-menu').open = false;
         document.getElementById('photo-file').click();
     }
 
     function attachPhoto(input) {
         const file = input.files[0];
         input.value = '';
-        if (!file) return;
+        if (file) selectPhoto(file, pickerMode);
+    }
+
+    async function attachFile(input) {
+        const file = input.files[0];
+        input.value = '';
+        if (!file || isBusy || isRecording || textInput.disabled) return;
+        if (/\.(jpe?g|png|webp)$/i.test(file.name)) {
+            selectPhoto(file, 'photo');
+        } else if (/\.(txt|md)$/i.test(file.name)) {
+            if (file.size > 24 * 1024) return setVoiceStatus('Выберите текстовый файл до 24 КБ.');
+            try {
+                const text = await file.text();
+                if (!text.trim()) return setVoiceStatus('Текстовый файл пуст.');
+                clearPhoto();
+                documentFile = {name: file.name, text};
+                document.getElementById('photo-label').textContent = 'Текст · ' + file.name;
+                document.getElementById('pending-photo-button').hidden = true;
+                document.getElementById('photo-attachment').hidden = false;
+                textInput.placeholder = 'Что сделать с текстом?';
+                textInput.focus();
+            } catch {
+                setVoiceStatus('Не удалось прочитать файл.');
+            }
+        } else if (/\.(wav|mp3|m4a|ogg|flac|webm|mp4|mpeg|mpga)$/i.test(file.name)) {
+            analyzeFile({files: [file], value: ''});
+        } else {
+            setVoiceStatus('Поддерживаются фото, аудио и файлы TXT/Markdown.');
+        }
+    }
+
+    function viewPhoto(url, filename) {
+        document.getElementById('viewer-photo').src = url;
+        const download = document.getElementById('download-photo');
+        download.href = url;
+        download.download = filename;
+        if (!photoViewer.open) photoViewer.showModal();
+    }
+
+    photoViewer.addEventListener('close', () => document.getElementById('viewer-photo').removeAttribute('src'));
+
+    function selectPhoto(file, mode) {
+        if (!file.size) return setVoiceStatus('Файл пуст.');
         if (file.size > 8 * 1024 * 1024) {
             setVoiceStatus('Выберите фото до 8 МБ.');
             return;
         }
-        photo = {file, mode: pickerMode};
+        clearPhoto();
+        photo = {file, mode, url: URL.createObjectURL(file)};
+        const pending = document.getElementById('pending-photo-button');
+        pending.hidden = false;
+        pending.onclick = () => viewPhoto(photo.url, photo.file.name);
+        document.getElementById('pending-photo').src = photo.url;
         document.getElementById('photo-label').textContent =
-            (photo.mode === 'study' ? 'Тест по конспекту · ' : 'Фото · ') + file.name;
+            (photo.mode === 'study' ? 'Тест по конспекту' : 'Фото') + ' · 1 файл · ' + file.name;
         document.getElementById('photo-attachment').hidden = false;
         textInput.placeholder = photo.mode === 'study' ? 'Тема теста, если нужно…' : 'Что нужно сделать с фото?';
         setVoiceStatus('');
@@ -639,9 +791,60 @@ HTML_TEMPLATE = """
     }
 
     function clearPhoto() {
+        if (photo) URL.revokeObjectURL(photo.url);
         photo = null;
+        documentFile = null;
+        document.getElementById('pending-photo').removeAttribute('src');
         document.getElementById('photo-attachment').hidden = true;
         textInput.placeholder = 'Напишите сообщение…';
+    }
+
+    async function openCamera() {
+        if (isBusy || isRecording || textInput.disabled || cameraDialog.open) return;
+        document.getElementById('attachment-menu').open = false;
+        isBusy = true;
+        try {
+            cameraStream = await navigator.mediaDevices.getUserMedia({video: {facingMode: {ideal: 'environment'}}, audio: false});
+            cameraVideo.srcObject = cameraStream;
+            cameraDialog.showModal();
+        } catch {
+            closeCamera();
+            setVoiceStatus('Камера недоступна. Проверьте разрешение или выберите фото из галереи.');
+        } finally {
+            isBusy = false;
+        }
+    }
+
+    function closeCamera() {
+        cameraStream?.getTracks().forEach(track => track.stop());
+        cameraStream = null;
+        cameraVideo.srcObject = null;
+    }
+    cameraDialog.addEventListener('close', closeCamera);
+
+    function takePhoto() {
+        if (!cameraVideo.videoWidth) return;
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 1800 / Math.max(cameraVideo.videoWidth, cameraVideo.videoHeight));
+        canvas.width = Math.round(cameraVideo.videoWidth * scale);
+        canvas.height = Math.round(cameraVideo.videoHeight * scale);
+        canvas.getContext('2d').drawImage(cameraVideo, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(blob => {
+            if (blob) selectPhoto(new File([blob], 'Снимок.jpg', {type: 'image/jpeg'}), 'photo');
+            cameraDialog.close();
+        }, 'image/jpeg', 0.88);
+    }
+
+    function exportConversation() {
+        const rows = [...chatInner.querySelectorAll('[data-message]')];
+        if (!rows.length) return setVoiceStatus('В диалоге пока нет сообщений.');
+        const content = rows.map(row => (row.classList.contains('user') ? 'Вы: ' : 'GyertAI: ') + row.dataset.message);
+        const url = URL.createObjectURL(new Blob([content.join(String.fromCharCode(10, 10))], {type: 'text/plain;charset=utf-8'}));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'GyertAI-диалог.txt';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
     function renderQuiz(bubble, questions) {
@@ -705,8 +908,19 @@ HTML_TEMPLATE = """
             const response = await fetch('/api/photo', {method: 'POST', body: fd});
             const result = await response.json();
             if (!response.ok) throw new Error(result.error);
-            addMessage((selected.mode === 'study' ? 'Тест по конспекту' : 'Фото') +
+            const attachment = addMessage((selected.mode === 'study' ? 'Тест по конспекту' : 'Фото') +
                 ' · ' + selected.file.name + (prompt ? ' — ' + prompt : ''), 'user');
+            const url = URL.createObjectURL(selected.file);
+            sentPhotoUrls.add(url);
+            const preview = document.createElement('button');
+            preview.className = 'attachment-image';
+            preview.setAttribute('aria-label', 'Открыть фото ' + selected.file.name);
+            const thumbnail = document.createElement('img');
+            thumbnail.src = url;
+            thumbnail.alt = selected.file.name;
+            preview.appendChild(thumbnail);
+            preview.onclick = () => viewPhoto(url, selected.file.name);
+            attachment.prepend(preview);
             const bubble = addMessage(result.reply, 'ai');
             if (result.questions?.length) renderQuiz(bubble, result.questions);
             clearPhoto();
@@ -865,6 +1079,8 @@ HTML_TEMPLATE = """
         }
         activeVoiceAudio?.pause();
         clearPhoto();
+        sentPhotoUrls.forEach(url => URL.revokeObjectURL(url));
+        sentPhotoUrls.clear();
         chatInner.replaceChildren();
         document.getElementById('welcome').hidden = false;
         setVoiceStatus('');
@@ -875,11 +1091,22 @@ HTML_TEMPLATE = """
         if (isBusy || isRecording || textInput.disabled) return;
         const text = textInput.value.trim();
         if (photo) return sendPhoto(text);
-        if (!text) return;
+        const attachment = documentFile;
+        if (!text && !attachment) return;
+        if (attachment) clearPhoto();
         textInput.value = '';
-        addMessage(text, 'user');
+        const requestBubble = addMessage(attachment ? attachment.name + (text ? ' — ' + text : '') : text, 'user');
+        if (attachment) {
+            const details = document.createElement('details');
+            const label = document.createElement('summary');
+            label.textContent = 'Посмотреть файл';
+            const content = document.createElement('p');
+            content.textContent = attachment.text;
+            details.append(label, content);
+            requestBubble.appendChild(details);
+        }
         // /help — локальная справка, запрос к ядру и лимит не расходуются
-        if (text.toLowerCase() === '/help') {
+        if (!attachment && text.toLowerCase() === '/help') {
             addMessage(HELP_TEXT, 'ai');
             return;
         }
@@ -887,7 +1114,9 @@ HTML_TEMPLATE = """
         setInputEnabled(false);
 
         const fd = new FormData();
-        fd.append('text', text);
+        fd.append('text', attachment
+            ? (text || 'Кратко разбери приложенный текст.') + String.fromCharCode(10, 10) + attachment.text
+            : text);
         fd.append('session_id', sessionId);
         fd.append('token', accToken);
         fd.append('voice', voiceToggle.checked ? '1' : '0');
@@ -928,6 +1157,62 @@ HTML_TEMPLATE = """
         }
     }
 
+    let meterContext = null;
+    let meterFrame = 0;
+    let meterClock = 0;
+    const meter = document.getElementById('recording-wave');
+    const meterTime = document.getElementById('recording-time');
+    const meterBars = Array.from({length: 34}, () => meter.appendChild(document.createElement('i')));
+    const recorderPanel = document.getElementById('recording-ui');
+
+    function startRecordingMeter() {
+        const start = performance.now();
+        recorderPanel.hidden = false;
+        recorderPanel.parentElement.classList.add('recording');
+        meterTime.textContent = '0:00';
+        meterBars.forEach(bar => { bar.style.height = '3px'; });
+        meterClock = setInterval(() => {
+            const elapsed = Math.floor((performance.now() - start) / 1000);
+            meterTime.textContent = Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0');
+        }, 200);
+        document.getElementById('stop-recording').focus();
+        const Context = window.AudioContext || window.webkitAudioContext;
+        if (!Context) return;
+        try {
+            meterContext = new Context();
+            meterContext.resume().catch(() => {});
+            const analyser = meterContext.createAnalyser();
+            analyser.fftSize = 512;
+            meterContext.createMediaStreamSource(mediaStream).connect(analyser);
+            const samples = new Float32Array(analyser.fftSize);
+            const levels = meterBars.map(() => 3);
+            let last = 0;
+            const draw = now => {
+                if (now - last >= 43) {
+                    last = now;
+                    analyser.getFloatTimeDomainData(samples);
+                    const rms = Math.sqrt(samples.reduce((sum, point) => sum + point * point, 0) / samples.length);
+                    levels.shift();
+                    levels.push(Math.min(39, 3 + Math.max(0, rms - 0.012) * 295));
+                    meterBars.forEach((bar, index) => { bar.style.height = levels[index] + 'px'; });
+                }
+                meterFrame = requestAnimationFrame(draw);
+            };
+            meterFrame = requestAnimationFrame(draw);
+        } catch {
+            // Recording remains available if the browser cannot visualize audio.
+        }
+    }
+
+    function stopRecordingMeter() {
+        cancelAnimationFrame(meterFrame);
+        clearInterval(meterClock);
+        if (meterContext) meterContext.close().catch(() => {});
+        meterContext = null;
+        recorderPanel.hidden = true;
+        recorderPanel.parentElement.classList.remove('recording');
+    }
+
     async function toggleVoice() {
         if (isBusy || textInput.disabled) return;
 
@@ -941,15 +1226,25 @@ HTML_TEMPLATE = """
                 mediaRecorder.ondataavailable = e => { if (e.data && e.data.size) audioChunks.push(e.data); };
                 mediaRecorder.onstop = async () => {
                     stopStream();
-                    const blob = new Blob(audioChunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+                    stopRecordingMeter();
+                    isRecording = false;
+                    const mimeType = mediaRecorder.mimeType || 'audio/webm';
+                    const extension = mimeType.includes('mp4') ? 'm4a' : 'webm';
+                    const blob = new File(audioChunks, 'voice.' + extension, {type: mimeType});
                     audioChunks = [];
                     await sendVoice(blob);
                 };
+                mediaRecorder.onerror = () => {
+                    isRecording = false;
+                    isBusy = false;
+                    stopRecordingMeter();
+                    stopStream();
+                    setVoiceStatus('Запись прервалась. Попробуйте ещё раз.');
+                };
                 mediaRecorder.start();
                 isRecording = true;
-                micBtn.setAttribute('aria-pressed', 'true');
-                micBtn.setAttribute('aria-label', 'Остановить запись и отправить');
-                setVoiceStatus('Слушаю… Нажмите ещё раз, чтобы отправить.');
+                startRecordingMeter();
+                setVoiceStatus('Слушаю…');
             } catch (e) {
                 stopStream();
                 setVoiceStatus(e.name === 'NotFoundError'
@@ -961,8 +1256,7 @@ HTML_TEMPLATE = """
         } else {
             isRecording = false;
             isBusy = true;
-            micBtn.setAttribute('aria-pressed', 'false');
-            micBtn.setAttribute('aria-label', 'Записать голосовое сообщение');
+            stopRecordingMeter();
             setVoiceStatus('Готовлю ответ…');
             try { mediaRecorder.stop(); } catch (e) {
                 stopStream();
