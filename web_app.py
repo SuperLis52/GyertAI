@@ -19,6 +19,7 @@ from ai_core import (
 )
 import accounts
 import voice_library
+from image_study import MAX_IMAGE_BYTES, analyze_image, prepare_image
 from ai_core import AUDIO_ACTIONS
 
 app = FastAPI(title="GyertAI — Web & Station OS")
@@ -402,6 +403,12 @@ HTML_TEMPLATE = """
     .chat-settings .btn, .chat-settings select { padding: 6px 9px; font-size: .79rem; }
     .chat-settings select { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 9px; }
     .copy-answer { display: block; margin-top: 8px; font-size: .77rem; padding: 4px 8px; }
+    .photo-attachment { max-width: 760px; margin: 0 auto 8px; color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+    .quiz { margin-top: 14px; white-space: normal; }
+    .quiz fieldset { border: 1px solid var(--border); border-radius: 12px; padding: 10px; margin: 12px 0; min-width: 0; }
+    .quiz label { display: block; padding: 4px; cursor: pointer; }
+    .quiz label input { margin-right: 6px; }
+    .quiz p { margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -423,10 +430,12 @@ HTML_TEMPLATE = """
     <section class="welcome" id="welcome">
         <img class="welcome-logo" src="/logo.png" alt="" onerror="this.hidden=true">
         <h1>Чем помочь?</h1>
-        <p>Напишите вопрос или задайте его голосом.</p>
+        <p>Напишите вопрос, прикрепите фото или разберите голосовую запись.</p>
         <div class="suggestions">
+            <button class="btn btn-clear" onclick="choosePhoto('photo')">Решить пример по фото</button>
+            <button class="btn btn-clear" onclick="choosePhoto('study')">Тест по конспекту</button>
+            <button class="btn btn-clear" onclick="document.getElementById('analysis-file').click()">Выделить задачи из аудио</button>
             <button class="btn btn-clear" onclick="preparePrompt('Объясни, как работает солнечная батарея')">Объяснить сложную тему</button>
-            <button class="btn btn-clear" onclick="preparePrompt('/draw ')">Создать изображение</button>
         </div>
     </section>
     <div class="chat-inner" id="chat-inner" role="log" aria-label="Диалог"></div>
@@ -440,7 +449,13 @@ HTML_TEMPLATE = """
         </select>
         <button class="btn btn-clear" type="button" onclick="document.getElementById('analysis-file').click()">Разобрать аудио</button>
         <button class="btn btn-clear" type="button" onclick="showAnalysisHistory()">История разборов</button>
+        <button class="btn btn-clear" type="button" onclick="choosePhoto('photo')">Прикрепить фото</button>
+        <input type="file" id="photo-file" accept="image/jpeg,image/png,image/webp" hidden onchange="attachPhoto(this)">
         <input type="file" id="analysis-file" accept="audio/*,.ogg,.webm,.m4a" hidden onchange="analyzeFile(this)">
+    </div>
+    <div class="photo-attachment" id="photo-attachment" hidden>
+        <span id="photo-label"></span>
+        <button class="btn btn-clear" type="button" onclick="clearPhoto()">Убрать фото</button>
     </div>
     <div class="composer-inner">
         <input type="text" id="text-input" aria-label="Сообщение" placeholder="Напишите сообщение…" onkeydown="if(event.key==='Enter' && !event.isComposing) sendText()">
@@ -598,6 +613,113 @@ HTML_TEMPLATE = """
         textInput.focus();
     }
 
+    let photo = null;
+    let pickerMode = 'photo';
+    function choosePhoto(mode) {
+        if (isBusy || isRecording || textInput.disabled) return;
+        pickerMode = mode;
+        document.getElementById('photo-file').click();
+    }
+
+    function attachPhoto(input) {
+        const file = input.files[0];
+        input.value = '';
+        if (!file) return;
+        if (file.size > 8 * 1024 * 1024) {
+            setVoiceStatus('Выберите фото до 8 МБ.');
+            return;
+        }
+        photo = {file, mode: pickerMode};
+        document.getElementById('photo-label').textContent =
+            (photo.mode === 'study' ? 'Тест по конспекту · ' : 'Фото · ') + file.name;
+        document.getElementById('photo-attachment').hidden = false;
+        textInput.placeholder = photo.mode === 'study' ? 'Тема теста, если нужно…' : 'Что нужно сделать с фото?';
+        setVoiceStatus('');
+        textInput.focus();
+    }
+
+    function clearPhoto() {
+        photo = null;
+        document.getElementById('photo-attachment').hidden = true;
+        textInput.placeholder = 'Напишите сообщение…';
+    }
+
+    function renderQuiz(bubble, questions) {
+        const form = document.createElement('form');
+        form.className = 'quiz';
+        const feedback = [];
+        for (const [index, item] of questions.entries()) {
+            const field = document.createElement('fieldset');
+            const title = document.createElement('legend');
+            title.textContent = (index + 1) + '. ' + item.question;
+            field.appendChild(title);
+            for (const [option, choice] of item.choices.entries()) {
+                const label = document.createElement('label');
+                const radio = document.createElement('input');
+                radio.type = 'radio';
+                radio.name = 'question-' + index;
+                radio.value = option;
+                radio.required = true;
+                label.append(radio, document.createTextNode(choice));
+                field.appendChild(label);
+            }
+            const explanation = document.createElement('p');
+            explanation.hidden = true;
+            feedback.push(explanation);
+            field.appendChild(explanation);
+            form.appendChild(field);
+        }
+        const check = document.createElement('button');
+        check.className = 'btn btn-clear';
+        check.type = 'submit';
+        check.textContent = 'Проверить ответы';
+        const score = document.createElement('p');
+        score.setAttribute('role', 'status');
+        form.append(check, score);
+        form.onsubmit = event => {
+            event.preventDefault();
+            const answers = new FormData(form);
+            let points = 0;
+            questions.forEach((item, index) => {
+                const correct = Number(answers.get('question-' + index)) === item.correct;
+                if (correct) points++;
+                feedback[index].textContent = (correct ? 'Верно. ' : 'Ответ: ' + item.choices[item.correct] + '. ') + item.explanation;
+                feedback[index].hidden = false;
+            });
+            score.textContent = 'Результат: ' + points + ' из ' + questions.length;
+        };
+        bubble.appendChild(form);
+    }
+
+    async function sendPhoto(prompt) {
+        const selected = photo;
+        const fd = new FormData();
+        fd.append('file', selected.file);
+        fd.append('text', prompt);
+        fd.append('mode', selected.mode);
+        fd.append('session_id', sessionId);
+        fd.append('token', accToken);
+        setInputEnabled(false);
+        setVoiceStatus('Разбираю фото…');
+        try {
+            const response = await fetch('/api/photo', {method: 'POST', body: fd});
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error);
+            addMessage((selected.mode === 'study' ? 'Тест по конспекту' : 'Фото') +
+                ' · ' + selected.file.name + (prompt ? ' — ' + prompt : ''), 'user');
+            const bubble = addMessage(result.reply, 'ai');
+            if (result.questions?.length) renderQuiz(bubble, result.questions);
+            clearPhoto();
+            textInput.value = '';
+            setVoiceStatus('');
+        } catch (error) {
+            setVoiceStatus(error.message || 'Не удалось разобрать фото.');
+        } finally {
+            setInputEnabled(true);
+            textInput.focus();
+        }
+    }
+
     const styleSelect = document.getElementById('chat-style');
     styleSelect.value = localStorage.getItem('gyert_style') || 'standard';
     const themeSwitch = document.getElementById('theme-switch');
@@ -742,6 +864,7 @@ HTML_TEMPLATE = """
             return;
         }
         activeVoiceAudio?.pause();
+        clearPhoto();
         chatInner.replaceChildren();
         document.getElementById('welcome').hidden = false;
         setVoiceStatus('');
@@ -751,6 +874,7 @@ HTML_TEMPLATE = """
     async function sendText() {
         if (isBusy || isRecording || textInput.disabled) return;
         const text = textInput.value.trim();
+        if (photo) return sendPhoto(text);
         if (!text) return;
         textInput.value = '';
         addMessage(text, 'user');
@@ -1214,6 +1338,32 @@ async def api_chat_text(
             result["audio_url"] = f"/audio/{audio_filename}"
         return result
     except Exception as e: return JSONResponse(status_code=500, content={"error": str(e)})
+
+@app.post("/api/photo")
+async def api_photo(file: UploadFile = File(...), text: str = Form(""), mode: str = Form("photo"),
+                    token: str = Form(""), session_id: str = Form("default")):
+    if mode not in {"photo", "study"} or len(text) > 2000:
+        return JSONResponse(status_code=400, content={"error": "Выберите режим и запрос до 2000 символов."})
+    raw = await file.read(MAX_IMAGE_BYTES + 1)
+    if len(raw) > MAX_IMAGE_BYTES:
+        return JSONResponse(status_code=413, content={"error": "Выберите фото до 8 МБ."})
+    try:
+        photo_url = await asyncio.to_thread(prepare_image, raw)
+    except ValueError as error:
+        return JSONResponse(status_code=400, content={"error": str(error)})
+    identity = accounts.resolve_identity(accounts.username_by_token(token), session_id)
+    allowed, left = accounts.consume_request(identity)
+    if not allowed:
+        return JSONResponse(status_code=429, content={"error": limit_message()})
+    prompt = text.strip() or ("Разбери этот конспект и подготовь тест." if mode == "study"
+                              else "Объясни, что на фото, и разбери задачу, если она есть.")
+    try:
+        result = await asyncio.to_thread(analyze_image, photo_url, prompt, mode)
+        return {**result, "left": left}
+    except Exception as error:
+        print(f"[PHOTO] {type(error).__name__}")
+        return JSONResponse(status_code=502, content={"error": "Не удалось разобрать фото. Попробуйте ещё раз."})
+
 
 @app.post("/api/voice")
 async def api_voice(

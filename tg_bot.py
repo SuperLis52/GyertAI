@@ -3,6 +3,7 @@ import re
 import uuid
 import asyncio
 import html
+from io import BytesIO
 from dotenv import load_dotenv
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command, CommandStart
@@ -21,6 +22,7 @@ from ai_core import (
 )
 import accounts
 import voice_library
+from image_study import MAX_IMAGE_BYTES, analyze_image, prepare_image
 
 load_dotenv(encoding="utf-8-sig")
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
@@ -555,6 +557,54 @@ async def handle_text(message: types.Message):
     finally:
         if os.path.exists(out_mp3):
             os.remove(out_mp3)
+
+@dp.message(F.photo)
+async def handle_photo(message: types.Message):
+    photo = message.photo[-1]
+    if photo.file_size and photo.file_size > MAX_IMAGE_BYTES:
+        await message.answer("Выбери фото до 8 МБ.")
+        return
+    if not await check_limit(message):
+        return
+    caption = (message.caption or "").strip()
+    command, _, topic = caption.partition(" ")
+    study = command.casefold() == "/test"
+    prompt = (topic if study else caption) or (
+        "Разбери этот конспект и подготовь тест." if study else "Объясни, что на фото, и разбери задачу, если она есть."
+    )
+    try:
+        await bot.send_chat_action(chat_id=message.chat.id, action="typing")
+        stream = BytesIO()
+        await bot.download(photo.file_id, destination=stream)
+        if stream.getbuffer().nbytes > MAX_IMAGE_BYTES:
+            await message.answer("Выбери фото до 8 МБ.")
+            return
+        image_url = await asyncio.to_thread(prepare_image, stream.getvalue())
+        result = await asyncio.to_thread(analyze_image, image_url, prompt[:2000], "study" if study else "photo")
+        reply = result["reply"]
+        for offset in range(0, len(reply), 3500):
+            await message.answer(reply[offset:offset + 3500], parse_mode=None)
+        if not study:
+            return
+        # A text quiz keeps the complete choices even when they exceed Telegram poll limits.
+        questions = result.get("questions", [])
+        if questions:
+            parts = []
+            for index, item in enumerate(questions, 1):
+                choices = "\n".join(f"{letter}. {choice}" for letter, choice in zip("АБВ", item["choices"]))
+                parts.append(f"{index}. {item['question']}\n{choices}")
+            for block in parts:
+                await message.answer(block, parse_mode=None)
+            for index, item in enumerate(questions, 1):
+                answer = "АБВ"[item["correct"]]
+                await message.answer(
+                    f"{index}. <tg-spoiler>{answer} · {html.escape(item['explanation'])}</tg-spoiler>",
+                    parse_mode="HTML",
+                )
+    except Exception as error:
+        print(f"[PHOTO] Telegram: {type(error).__name__}")
+        await message.answer("Не удалось разобрать фото. Попробуй прислать более чёткий снимок.")
+
 
 @dp.message(F.voice)
 async def handle_voice(message: types.Message):

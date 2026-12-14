@@ -410,7 +410,10 @@ AUDIO_ACTIONS = {
 
 async def analyze_transcript(transcript: str, action: str = "summary") -> str:
     instruction = AUDIO_ACTIONS.get(action, (
-        "Дай до трёх главных мыслей. Добавь «Что сделать дальше», только если запись содержит задачи."
+        "Дай до трёх главных мыслей, которые не дублируют поручения. "
+        "Если запись содержит только поручения, сразу начни с «Что сделать дальше». "
+        "Перечисли каждое поручение один раз и сохрани явно названные сроки, исполнителей и порядок действий. "
+        "Относи каждый срок только к его поручению. Если задач нет, не добавляй раздел «Что сделать дальше»."
     ))
     messages = [
         {"role": "system", "content": (
@@ -420,7 +423,7 @@ async def analyze_transcript(transcript: str, action: str = "summary") -> str:
         )},
         {"role": "user", "content": transcript},
     ]
-    return _clean(await asyncio.to_thread(_chat, messages, 550)) or "Не удалось выделить главные мысли."
+    return _clean(await asyncio.to_thread(_chat, messages, max_tokens=550)) or "Не удалось выделить главные мысли."
 
 
 async def ask_gyert(session_id: str, user_text: str, style: str = "standard") -> str:
