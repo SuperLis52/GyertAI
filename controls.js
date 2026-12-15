@@ -21,7 +21,7 @@ async function restoreProfile() {
     document.getElementById('portrait').value = profile.avatar || '';
     document.getElementById('nickname').value = profile.nickname || '';
     document.getElementById('memory').value = profile.memory || '';
-    if (profile.style) styleSelect.value = profile.style;
+    if (profile.style) setStyle(profile.style);
     if (profile.theme) document.documentElement.dataset.theme = profile.theme;
     updateThemeLabel();
 }
@@ -174,6 +174,7 @@ function listen(session) {
     session.turn++;
     session.request?.abort();
     session.audio?.pause();
+    session.audio = null;
     if (session.recorder?.state === 'recording') session.recorder.stop();
     session.state = 'listening';
     session.loud = 0;
@@ -221,15 +222,20 @@ function finishTurn(session) {
             const bubble = addMessage(data.reply, 'ai');
             caption.textContent = data.reply;
             updateTalk('Готовлю озвучку…');
-            const url = data.audio_url || await waitForVoice(data.audio_id, session.request.signal);
+            const url = data.audio_url || '/api/voice/stream/' + data.audio_id;
             if (!current()) return;
-            renderVoice(url, '', bubble);
-            session.audio = new Audio(url);
+            session.audio = renderVoice(url, '', bubble);
             session.audio.playbackRate = speechRate();
-            session.audio.onended = () => { if (current()) listen(session); };
+            session.audio.addEventListener('ended', () => { if (current()) listen(session); }, {once:true});
+            session.audio.onerror = () => {
+                if (!current()) return;
+                caption.textContent = 'Озвучка недоступна. Ответ сохранён в чате.';
+                listen(session);
+            };
+            await session.audio.play();
+            if (!current()) return;
             session.state = 'playing';
             updateTalk('Воспроизведение');
-            await session.audio.play();
         } catch (error) {
             if (!current()) return;
             caption.textContent = error.message;
@@ -251,6 +257,7 @@ talk.onclose = () => {
     clearInterval(session.timer);
     session.request?.abort();
     session.audio?.pause();
+    session.audio = null;
     if (session.recorder?.state === 'recording') session.recorder.stop();
     session.stream?.getTracks().forEach(track => track.stop());
     session.context?.close();
@@ -314,6 +321,9 @@ async function receiveAnswer(form, onDelta, signal) {
 const canvasDialog = document.getElementById('workspace');
 const editor = document.getElementById('draft');
 function openCanvas(text) {
+    revisions.length=0;
+    versions.replaceChildren(new Option('Версии',''));
+    checkpoint(text);
     if (editor.readOnly) return;
     document.getElementById('canvas-note').textContent = '';
     document.getElementById('undo-edit').onclick = () => {editor.value = text;};
@@ -347,7 +357,9 @@ async function reviseCanvas() {
         let partial = '';
         const data = await receiveAnswer(fd, delta => {partial += delta; replace(partial);});
         if (!data.reply) throw new Error(data.error || 'Не удалось изменить документ');
+        checkpoint(original);
         replace(data.reply);
+        checkpoint(editor.value);
         document.getElementById('undo-edit').onclick = () => {editor.value = original;};
         note.textContent = 'Правка готова';
     } catch (error) {
@@ -401,3 +413,51 @@ function printDraft() {
 
 function speechRate() { return Number(localStorage.getItem('gyert_rate')) || 1; }
 document.getElementById('voice-rate').value = String(speechRate());
+
+const styles = {
+    standard: ['Обычный','По делу, с примерами по необходимости'],
+    detailed: ['Подробно','Шаги, примеры и нюансы'],
+    casual: ['Неформальный','Легко и на «ты»'],
+    mentor: ['Наставник','От простого к сложному'],
+    brief: ['Коротко','Только главное']
+};
+function setStyle(key) {
+    if (!Object.hasOwn(styles,key)) key='standard';
+    styleSelect.value=key;
+    localStorage.setItem('gyert_style',key);
+    document.getElementById('style-trigger').textContent='Стиль · '+styles[key][0];
+}
+function showStyles() {
+    document.querySelector('.settings-menu').open=false;
+    const modal=document.getElementById('personalities');
+    const host=document.getElementById('style-options');
+    host.replaceChildren();
+    for (const [key,[name,desc]] of Object.entries(styles)) {
+        const button=document.createElement('button');
+        button.textContent=name;
+        button.setAttribute('aria-pressed',String(styleSelect.value===key));
+        const subtitle=document.createElement('small');
+        subtitle.textContent=desc;
+        button.append(subtitle);
+        button.onclick=()=>{setStyle(key);modal.close();};
+        host.append(button);
+    }
+    modal.showModal();
+}
+setStyle(styleSelect.value);
+const versions=document.getElementById('versions');
+const revisions=[];
+function checkpoint(text) {
+    if (!text || revisions.at(-1)===text) return;
+    revisions.push(text);
+    if(revisions.length>20) revisions.shift();
+    versions.replaceChildren(new Option('Версии · '+revisions.length,''));
+    revisions.forEach((v,i)=>versions.add(new Option((i+1)+' · '+v.slice(0,22),String(i))));
+}
+versions.onchange=()=>{
+    if(versions.value==='' || editor.readOnly) return;
+    const chosen=revisions[Number(versions.value)];
+    checkpoint(editor.value);
+    editor.value=chosen;
+    versions.value='';
+};

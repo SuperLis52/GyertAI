@@ -9,7 +9,6 @@ import sys
 import tempfile
 import threading
 import urllib.request
-import wave
 from pathlib import Path
 
 VOICE_NAME = "ru_RU-dmitri-medium"
@@ -50,32 +49,20 @@ def warm_local_voice():
 
 
 def synthesize_local(text: str, output_path: str):
-    import lameenc
 
     destination = Path(output_path).resolve()
     with _voice_lock, tempfile.TemporaryDirectory() as work:
         model = _voice_model()
         input_path = Path(work) / "text.txt"
-        wav_path = Path(work) / "speech.wav"
         input_path.write_text(text, encoding="utf-8")
         subprocess.run(
-            [sys.executable, str(Path(__file__).resolve()), str(model), str(input_path), str(wav_path)],
-            check=True, timeout=28, capture_output=True,
+            [sys.executable, str(Path(__file__).resolve()), str(model), str(input_path), str(destination)],
+            check=True, timeout=55, capture_output=True,
             env=dict(os.environ, OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1"),
         )
-        with wave.open(str(wav_path), "rb") as audio:
-            encoder = lameenc.Encoder()
-            encoder.set_bit_rate(64)
-            encoder.set_in_sample_rate(audio.getframerate())
-            encoder.set_channels(audio.getnchannels())
-            encoder.set_quality(3)
-            mp3 = encoder.encode(audio.readframes(audio.getnframes())) + encoder.flush()
-        if len(mp3) < 1000:
-            raise RuntimeError("Piper returned no audio")
-        destination.write_bytes(mp3)
 
 
-def _render_wav(model_path: str, input_path: str, output_path: str):
+def _render_mp3(model_path: str, input_path: str, output_path: str):
     import onnxruntime
     from piper import PiperVoice, SynthesisConfig
     from piper.config import PiperConfig
@@ -89,10 +76,21 @@ def _render_wav(model_path: str, input_path: str, output_path: str):
     )
     config = PiperConfig.from_dict(json.loads(Path(model_path + ".json").read_text(encoding="utf-8")))
     voice = PiperVoice(session=session, config=config)
-    with wave.open(output_path, "wb") as target:
-        voice.synthesize_wav(Path(input_path).read_text(encoding="utf-8"), target,
-                             syn_config=SynthesisConfig(length_scale=1.08))
+    import lameenc
+    encoder = lameenc.Encoder()
+    encoder.set_bit_rate(64)
+    encoder.set_in_sample_rate(config.sample_rate)
+    encoder.set_channels(1)
+    encoder.set_quality(3)
+    text = Path(input_path).read_text(encoding="utf-8")
+    with open(output_path, "wb") as target:
+        for chunk in voice.synthesize(text, syn_config=SynthesisConfig(length_scale=1.0)):
+            target.write(encoder.encode(chunk.audio_int16_bytes))
+            target.flush()
+        target.write(encoder.flush())
+        if target.tell() < 1000:
+            raise RuntimeError("Empty audio")
 
 
 if __name__ == "__main__":
-    _render_wav(*sys.argv[1:])
+    _render_mp3(*sys.argv[1:])

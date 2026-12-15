@@ -17,12 +17,12 @@ def prepare_image(raw: bytes) -> str:
             if image.width * image.height > 25_000_000 or getattr(image, "is_animated", False):
                 raise ValueError("Выберите одно фото до 25 мегапикселей.")
             oriented = ImageOps.exif_transpose(image)
-            oriented.thumbnail((1800, 1800))
+            oriented.thumbnail((2048, 2048))
             rgb = Image.new("RGB", oriented.size, "white")
             rgba = oriented.convert("RGBA")
             rgb.paste(rgba, mask=rgba.getchannel("A"))
             output = io.BytesIO()
-            rgb.save(output, format="JPEG", quality=89)
+            rgb.save(output, format="JPEG", quality=94, subsampling=0)
     except (OSError, UnidentifiedImageError, Image.DecompressionBombError):
         raise ValueError("Не удалось прочитать фото. Выберите JPG, PNG или WebP.") from None
     return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
@@ -64,6 +64,7 @@ def analyze_image(image_url: str, prompt: str, mode: str, previous_hint: str = "
         "не означают, что это разные снимки. Упоминай коллаж только при однозначно видимых "
         "границах отдельных кадров. При сомнении опиши видимые детали без подсчёта снимков. "
         "Не додумывай нечитаемые фрагменты, события, предметы или связи между деталями. "
+        "При разборе текста и формул сначала точно перепиши нужный фрагмент, отмечай сомнительные символы, затем проверь вывод по исходным данным. "
         "Пиши по-русски, если пользователь не попросил другой язык. "
     )
     if study:

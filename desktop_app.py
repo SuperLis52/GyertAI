@@ -53,7 +53,7 @@ UI = "Segoe UI"
 
 # Логотип: PNG с прозрачным фоном, тот же файл, что на сайте и в боте.
 LOGO_FILE = str(Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "assets" / "logo.png")
-STYLES = {"Обычный": "standard", "Неформальный": "casual", "Коротко": "brief"}
+STYLES = {"Обычный": "standard", "Неформальный": "casual", "Коротко": "brief", "Подробно": "detailed", "Наставник": "mentor"}
 
 # Контакт поддержки: тот же, что в Telegram и на сайте.
 SUPPORT_URL = "https://t.me/skyp_t0n"
@@ -165,10 +165,9 @@ class GyertDesktopApp(ctk.CTk):
             font=ctk.CTkFont(family=MONO, size=11, weight="bold"),
             command=self._toggle_theme
         ).pack(side="left")
-        styles = ctk.CTkOptionMenu(buttons, values=list(STYLES), width=116, command=self._change_style,
-                                  fg_color=C_PANEL_3, button_color=C_PANEL_3, text_color=C_TEXT)
-        styles.set(self.style)
-        styles.pack(side="left", padx=(8, 0))
+        self.style_button = ctk.CTkButton(buttons, text=self.style + "  ⌄", width=120,
+            corner_radius=14, command=self._styles, fg_color=C_PANEL_3, hover_color=C_PANEL_2, text_color=C_TEXT)
+        self.style_button.pack(side="left", padx=(8, 0))
         ctk.CTkButton(buttons, text="История", width=67, command=self.open_analysis_history,
                       fg_color=C_PANEL_3, text_color=C_TEXT).pack(side="left", padx=(8, 0))
 
@@ -442,8 +441,33 @@ class GyertDesktopApp(ctk.CTk):
             button.configure(text="■")
             self.set_status("speaking")
             self.after(125, lambda: self._check_voice(button))
+            if self.live:
+                threading.Thread(target=self._listen_over_reply, args=(button,), daemon=True).start()
         except pygame.error:
             self.set_status("idle", "Устройство воспроизведения недоступно.")
+
+    def _listen_over_reply(self, button):
+        # Keep a short pre-roll so a spoken interruption includes the first word.
+        from collections import deque
+        frames = deque(maxlen=10)
+        loud = 0
+        try:
+            with sd.InputStream(samplerate=self.sample_rate, channels=1, dtype="float32") as mic:
+                while self.live and self._playing_button is button:
+                    data, _ = mic.read(self.sample_rate // 25)
+                    frames.append(data.copy())
+                    loud = loud + 1 if np.sqrt(np.mean(data ** 2)) > .085 else 0
+                    if loud >= 5:
+                        break
+                else:
+                    return
+            self._ui(self._interrupt, button, list(frames))
+        except sd.PortAudioError:
+            return
+
+    def _interrupt(self, button, frames):
+        if self.live and self._playing_button is button and not self.is_recording and not self.is_busy:
+            self.toggle_recording(frames)
 
     def _stop_voice(self):
         previous = getattr(self, "_playing_button", None)
@@ -520,7 +544,23 @@ class GyertDesktopApp(ctk.CTk):
         ctk.set_appearance_mode(self.theme)
         self._save_settings()
 
+    def _styles(self):
+        menu = ctk.CTkToplevel(self)
+        menu.title("Стиль общения")
+        menu.geometry("280x290")
+        menu.transient(self)
+        menu.grab_set()
+        for style in STYLES:
+            def select(name=style):
+                self._change_style(name)
+                menu.destroy()
+            ctk.CTkButton(menu, text=("✓  " if self.style == style else "     ") + style,
+                anchor="w", height=40, corner_radius=12, command=select, text_color=C_TEXT,
+                fg_color=C_PANEL_3 if self.style == style else "transparent", hover_color=C_PANEL_2
+            ).pack(fill="x", padx=14, pady=7)
+
     def _change_style(self, value):
+        self.style_button.configure(text=value + "  ⌄")
         self.style = value
         self._save_settings()
 
@@ -692,14 +732,14 @@ class GyertDesktopApp(ctk.CTk):
 
     # ---------- Голосовой ввод ----------
 
-    def toggle_recording(self):
+    def toggle_recording(self, initial=None):
         if self.is_busy:
             return
         if not self.is_recording:
             self._stop_voice()
             self.is_recording = True
-            self.audio_frames = []
-            self.mic_btn.configure(fg_color=C_DANGER, text_color="#1a0509")
+            self.audio_frames = initial or []
+            self.mic_btn.configure(fg_color=C_PANEL_2, text_color=C_TEXT)
             self.set_status("listening", "🎙 СЛУШАЮ… НАЖМИТЕ 🎙 ЕЩЁ РАЗ")
             threading.Thread(target=self.record_audio_loop, daemon=True).start()
         else:
@@ -710,7 +750,7 @@ class GyertDesktopApp(ctk.CTk):
 
     def record_audio_loop(self):
         started = time.monotonic()
-        last_voice = None
+        last_voice = started if self.audio_frames else None
         def callback(indata, frames, timing, status):
             nonlocal last_voice
             if self.live and np.sqrt(np.mean(indata ** 2)) > 0.02:

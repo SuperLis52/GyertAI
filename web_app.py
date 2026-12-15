@@ -29,7 +29,9 @@ from audio_sources import analyze_audio_sources
 from image_study import MAX_IMAGE_BYTES, analyze_image, prepare_image
 from ai_core import AUDIO_ACTIONS
 
+from max_school import router as max_router
 app = FastAPI(title="GyertAI — Web & Station OS")
+app.include_router(max_router)
 app.include_router(hosted_auth.router)
 from documents import router as document_router
 app.include_router(document_router)
@@ -494,12 +496,21 @@ HTML_TEMPLATE = """
     #profile textarea {min-height:84px;resize:vertical}
     #library h2 {margin:0}
     @media(max-width:600px){.topbar .brand-name{display:none}.top-btns{gap:4px}.top-btns .btn{padding:7px}}
+#style-options button {display:block;width:100%;border:0;border-radius:14px;text-align:left;background:transparent;color:inherit;padding:12px 15px;cursor:pointer;font:inherit}
+#style-options button:hover,#style-options button[aria-pressed=true]{background:color-mix(in srgb,currentColor 9%,transparent)}
+#style-options button[aria-pressed=true]::after{content:"✓";float:right}
+#style-options small{display:block;opacity:.7;margin-top:4px}
+.settings-menu .attachment-options{max-height:65dvh;overflow:auto}
 </style>
 </head>
 <body>
+<dialog id="personalities" style="width:min(360px,92vw);padding:20px">
+    <div class="library-row"><h2 style="flex:1">Стиль общения</h2><button onclick="this.closest('dialog').close()">Закрыть</button></div>
+    <div id="style-options"></div>
+</dialog>
 <dialog id="workspace" style="width:min(920px,95vw)">
     <div class="library-row"><h2 style="flex:1">Canvas</h2>
-        <button id="undo-edit">Отменить правку</button>
+        <select id="versions" aria-label="Версии документа"><option value="">Версии</option></select><button id="undo-edit">Отменить правку</button>
         <button onclick="downloadDraft()">TXT</button>
         <button onclick="downloadWord()">DOCX</button>
         <button onclick="printDraft()">PDF</button>
@@ -565,9 +576,8 @@ HTML_TEMPLATE = """
                 <button class="btn btn-clear" onclick="beginTemporary()">Временный текстовый чат</button>
                 <button class="btn btn-clear" onclick="startTalk()">GyertAI Live</button>
                 <button class="btn btn-clear" id="theme-switch" type="button" onclick="toggleTheme()">Тема</button>
-                <select id="chat-style" aria-label="Стиль общения" onchange="localStorage.setItem('gyert_style', this.value)">
-                    <option value="standard">Обычный</option><option value="casual">Неформальный</option><option value="brief">Коротко</option>
-                </select>
+                <input type="hidden" id="chat-style">
+                <button class="btn btn-clear" onclick="showStyles()" id="style-trigger">Стиль общения</button>
                 <button class="btn btn-clear" type="button" onclick="showAnalysisHistory()">История разборов</button>
                 <button class="btn btn-clear" type="button" onclick="openSharedChat()">Открыть общий диалог</button>
                 <button class="btn btn-clear" type="button" onclick="exportConversation()">Скачать диалог</button>
@@ -1466,6 +1476,7 @@ HTML_TEMPLATE = """
             chatInner.appendChild(row);
         }
         scrollDown();
+        return audio;
     }
 
     function showTyping() {
@@ -2247,8 +2258,21 @@ async def shared_answer(owner, text, history_text, style, attachment=None, *, sp
     async with lock:
         context = await asyncio.to_thread(shared_chat.model_context, owner)
         profile = await asyncio.to_thread(shared_chat.preferences, owner.split("/")[0])
+        if not attachment and text.casefold().startswith("запомни:"):
+            fact = text.partition(":")[2].strip()
+            prefs = profile or {}
+            memory = "\n".join(filter(None,[prefs.get("memory"),fact]))
+            if not fact or len(memory)>1500:
+                reply = "Напиши факт после «Запомни:». В памяти профиля доступно до 1500 символов."
+            else:
+                values = (prefs.get("nickname",""),prefs.get("avatar",""),prefs.get("style",style),
+                          prefs.get("theme","light"),memory)
+                await asyncio.to_thread(shared_chat.preferences, owner.split("/")[0], values)
+                reply = "Запомнил для чатов этого аккаунта. Изменить или удалить запись можно в профиле."
+            await asyncio.to_thread(shared_chat.store,owner,history_text,reply)
+            return reply
         if profile and not is_conference_command(text) and not text.startswith("/search "):
-            text = f"Имя пользователя: {profile['nickname']}. Его предпочтения: {profile['memory']}\\n{text}"
+            text = f"Имя пользователя: {profile['nickname']}. Его предпочтения: {profile['memory']}\n{text}"
         reply = await ask_gyert("shared:" + owner, text, style, context=context, spoken=spoken, emit=emit)
         await asyncio.to_thread(shared_chat.store, owner, history_text, reply, attachment)
         return reply
@@ -2502,6 +2526,37 @@ async def synthesize_voice_reply(audio_id: str, reply: str):
             os.remove(temporary_path)
     finally:
         os.remove(f"{base}.pending")
+
+
+@app.get("/api/voice/stream/{audio_id}")
+async def stream_audio(audio_id: uuid.UUID):
+    from pathlib import Path
+    base = Path("temp_audio") / audio_id.hex
+    pending, working, final = [base.with_suffix(ext) for ext in (".pending", ".working", ".mp3")]
+    if final.exists():
+        return FileResponse(final, media_type="audio/mpeg")
+    if not pending.exists():
+        raise HTTPException(404)
+
+    async def frames():
+        offset = 0
+        for _ in range(1200):
+            done = not pending.exists()
+            try:
+                with (final if final.exists() else working).open("rb") as source:
+                    source.seek(offset)
+                    data = source.read(65536)
+                if data:
+                    offset += len(data)
+                    yield data
+                    continue
+            except FileNotFoundError:
+                pass
+            if done:
+                break
+            await asyncio.sleep(.075)
+    return StreamingResponse(frames(), media_type="audio/mpeg",
+                             headers={"Cache-Control":"no-store", "X-Accel-Buffering":"no"})
 
 
 @app.get("/api/voice/audio/{audio_id}")
