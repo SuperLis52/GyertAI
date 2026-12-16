@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 from groq import AsyncGroq, Groq, RateLimitError
 import edge_tts
 from local_voice import synthesize_local
+from weather_speech import forecast_speech
 
 # .env ищем в нескольких местах: рядом с .exe (dist), внутри распакованного .exe,
 # в папке проекта и в текущем каталоге — чтобы ключи находились и в среде разработки, и в сборке.
@@ -561,7 +562,7 @@ _MARKUP_RE = re.compile(r"[*#`_~|>\[\]{}<>]+")
 def prepare_text_for_speech(text: str) -> str:
     # Убираем эмодзи и служебные символы, чтобы речь была чистой и естественной
     clean = _EMOJI_RE.sub(" ", str(text).split("\n\nИсточники\n")[0])
-    clean = _MARKUP_RE.sub(" ", clean)
+    clean = _MARKUP_RE.sub(" ", forecast_speech(clean))
     # Исправляем произношение бренда на правильное русское звучание
     # Название компании: Gyert Etc. читается по-русски как «Герт Этк»
     clean = re.sub(r'Gyert\s+Etc\.?', 'Герт Этк', clean, flags=re.IGNORECASE)
