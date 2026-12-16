@@ -555,6 +555,8 @@ HTML_TEMPLATE = """
         <h1>Чем помочь?</h1>
         <p>Обсудите идею, разберите материал или превратите голосовую запись в план действий.</p>
         <div class="suggestions">
+            <button class="btn btn-clear" onclick="preparePrompt('Какая погода в ')">Погода</button>
+            <button class="btn btn-clear" onclick="preparePrompt('Главные новости сегодня')">Новости</button>
             <button class="btn btn-clear" onclick="preparePrompt('/search ')">Найти источники</button>
             <button class="btn btn-clear" onclick="preparePrompt('/draw ')">Создать картинку</button>
             <button class="btn btn-clear" onclick="preparePrompt('Помоги мне продумать идею. Сначала задай несколько уточняющих вопросов.')">Продумать идею</button>

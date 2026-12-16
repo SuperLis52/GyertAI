@@ -184,6 +184,20 @@ class GyertDesktopApp(ctk.CTk):
             "ai"
         )
 
+        shortcuts = ctk.CTkFrame(self.chat_area,fg_color="transparent")
+        shortcuts.grid(row=self._row_index,column=0,sticky="w",padx=50,pady=(0,12))
+        self._row_index += 1
+        for label,prompt in (("Погода","Какая погода в "),("Новости","Главные новости сегодня"),("Технологии","Новости технологий")):
+            ctk.CTkButton(shortcuts,text=label,command=lambda value=prompt:self._suggest(value),
+                          width=104,height=32,corner_radius=16,fg_color=C_PANEL_3,
+                          hover_color=C_PANEL_2,text_color=C_TEXT).pack(side="left",padx=3)
+
+    def _suggest(self, value):
+        if self.is_busy or self.is_recording or self.entry.get().strip():
+            return
+        self.entry.insert(0,value)
+        self.entry.focus_set()
+
     def _build_composer(self):
         composer = ctk.CTkFrame(self, fg_color=C_PANEL, corner_radius=0)
         composer.grid(row=2, column=0, sticky="ew")

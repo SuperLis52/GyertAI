@@ -456,6 +456,16 @@ async def ask_gyert(session_id: str, user_text: str, style: str = "standard", *,
     if is_conference_command(user_text):
         return CONFERENCE_SPEECH
 
+    from current_info import route
+    question = user_text.rsplit("\n",1)[-1] if user_text.startswith("Имя пользователя: ") and "Текст приложения:" not in user_text else user_text
+    fresh = await asyncio.to_thread(route,question)
+    if fresh is not None:
+        if context is None:
+            prior = get_history(session_id)
+            prior.extend([{"role":"user","content":user_text},{"role":"assistant","content":fresh.split("\n\nИсточники")[0]}])
+            save_history(session_id,_trim(prior))
+        return fresh
+
     history = get_history(session_id) if context is None else list(context)
     if history and history[0].get("role") == "system":
         history[0] = _system_message(session_id)
@@ -550,7 +560,7 @@ _MARKUP_RE = re.compile(r"[*#`_~|>\[\]{}<>]+")
 
 def prepare_text_for_speech(text: str) -> str:
     # Убираем эмодзи и служебные символы, чтобы речь была чистой и естественной
-    clean = _EMOJI_RE.sub(" ", str(text))
+    clean = _EMOJI_RE.sub(" ", str(text).split("\n\nИсточники\n")[0])
     clean = _MARKUP_RE.sub(" ", clean)
     # Исправляем произношение бренда на правильное русское звучание
     # Название компании: Gyert Etc. читается по-русски как «Герт Этк»
