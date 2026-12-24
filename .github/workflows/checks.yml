@@ -41,3 +41,8 @@ jobs:
           PGPASSWORD: local_ci_only
           GYERT_CI_POSTGRES: "1"
         run: python -m unittest -v test_accounts test_sync
+      - name: Check account sync between isolated Chromium contexts
+        run: |
+          python -m pip install playwright==1.66.1
+          python -m playwright install --with-deps chromium --only-shell
+          python browser_checks.py
