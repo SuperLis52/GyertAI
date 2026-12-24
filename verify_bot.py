@@ -50,9 +50,9 @@ async def start_verify_bot():
     if bot is None:
         print("⚠️ VERIFY_BOT_TOKEN не задан — бот подтверждений не запущен.")
         return
-    await bot.delete_webhook(drop_pending_updates=True)
+    await bot.delete_webhook(drop_pending_updates=False)
     print("🔐 Бот подтверждений GyertAI запущен!")
-    await dp.start_polling(bot, skip_updates=True)
+    await dp.start_polling(bot)
 
 
 if __name__ == "__main__":

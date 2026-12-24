@@ -15,15 +15,15 @@ async def prepare_voice():
 
 async def run_all():
     port = int(os.environ.get("PORT", 8000))
-    config = uvicorn.Config(app, host="0.0.0.0", port=port, log_level="info")
+    config = uvicorn.Config(app, host="0.0.0.0", port=port, log_level="info", access_log=False)
     server = uvicorn.Server(config)
 
-    await bot.delete_webhook(drop_pending_updates=True)
+    await bot.delete_webhook(drop_pending_updates=False)
     print("🚀 Запуск единого сервера GyertAI (Сайт + Telegram-бот)...")
     
     await asyncio.gather(
         server.serve(),
-        dp.start_polling(bot, skip_updates=True),
+        dp.start_polling(bot),
         start_verify_bot(),
         prepare_voice(),
         configure_telegram_menu(),

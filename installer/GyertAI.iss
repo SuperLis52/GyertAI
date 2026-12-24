@@ -4,7 +4,7 @@
 
 #define AppName "GyertAI"
 #define AppVersion "1.0"
-#define AppPublisher "GyertAI"
+#define AppPublisher "Gyert Etc."
 #define AppExeName "GyertAI.exe"
 
 ; Значок установщика: его делает PyInstaller из assets\logo.png (файл assets\logo.ico).
@@ -16,6 +16,7 @@ AppId={{8F3C1E2A-4B77-4C1E-9E3D-0A6B5C7D9F21}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
+AppPublisherURL=https://gyertai.onrender.com/about
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes

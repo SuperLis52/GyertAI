@@ -36,10 +36,6 @@ AWAITING = {}
 # Бот подтверждений: только он присылает коды для входа в аккаунт.
 VERIFY_BOT_URL = "https://t.me/gyert_verification_bot"
 
-# Контакт поддержки GyertAI: показывается по команде /help.
-SUPPORT_URL = "https://t.me/skyp_t0n"
-SUPPORT_HANDLE = "@skyp_t0n"
-
 # Мини-приложение внутри бота: та же страница, что и на сайте, но открывается
 # прямо в Telegram — со своей шапкой, чатом, аккаунтом и подпиской.
 MINI_APP_URL = f"{accounts.PUBLIC_BASE_URL}/app" if accounts.PUBLIC_BASE_URL else ""
@@ -103,7 +99,7 @@ async def cmd_start(message: types.Message):
         "в стиле Джарвиса!\n\n"
         f"Без подписки доступно {accounts.FREE_DAILY_LIMIT} запросов в день. "
         "Создать аккаунт, активировать промокод или оформить подписку — по команде "
-        "/account. Все команды и контакт поддержки — в /help.\n\n"
+        "/account. Все команды — в /help.\n\n"
         "🚀 Полный интерфейс — в приложении внутри бота: кнопка ниже или /app."
     )
     logo = logo_path()
@@ -126,11 +122,10 @@ async def cmd_help(message: types.Message):
     remember_user(message)
     builder = InlineKeyboardBuilder()
     add_app_button(builder)
-    builder.button(text=f"🆘 Поддержка: {SUPPORT_HANDLE}", url=SUPPORT_URL)
     builder.button(text="👤 Аккаунт и подписка", callback_data="help_account")
     builder.adjust(1)
     await message.answer(
-        "🧭 <b>GyertAI — команды и поддержка</b>\n\n"
+        "🧭 <b>GyertAI — справка по командам</b>\n\n"
         "/start — приветствие и знакомство\n"
         "/app — приложение GyertAI прямо внутри Telegram\n"
         "/draw <i>описание</i> — нарисовать картинку, например "
@@ -139,9 +134,7 @@ async def cmd_help(message: types.Message):
         "/account — аккаунт, подписка, промокоды\n"
         "/help — эта справка\n\n"
         "Можно писать обычным текстом или отправлять голосовые — я отвечу голосом.\n\n"
-        f"💬 <b>Поддержка:</b> <a href=\"{SUPPORT_URL}\">{SUPPORT_HANDLE}</a>\n"
-        "Пишите туда, если не приходит код подтверждения, не активируется подписка "
-        "или возникла любая ошибка.",
+        "Код подтверждения приходит только в личный чат. Никому его не сообщайте.",
         parse_mode="HTML",
         disable_web_page_preview=True,
         reply_markup=builder.as_markup(),
@@ -680,11 +673,11 @@ async def configure_telegram_menu():
 
 
 async def main():
-    await bot.delete_webhook(drop_pending_updates=True)
+    await bot.delete_webhook(drop_pending_updates=False)
     await configure_telegram_menu()
     asyncio.create_task(start_web_server())
     print("🤖 Telegram-бот GyertAI успешно запущен!")
-    await dp.start_polling(bot, skip_updates=True)
+    await dp.start_polling(bot)
 
 if __name__ == "__main__":
     asyncio.run(main())

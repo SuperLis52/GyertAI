@@ -28,6 +28,7 @@ import numpy as np
 import pygame
 from PIL import Image
 from desktop_client import DesktopClient
+from public_pages import BRAND, FOUNDER, PUBLIC_LINKS, copyright_line
 
 ctk.set_appearance_mode("light")
 ctk.set_default_color_theme("blue")
@@ -55,20 +56,17 @@ UI = "Segoe UI"
 LOGO_FILE = str(Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "assets" / "logo.png")
 STYLES = {"Обычный": "standard", "Неформальный": "casual", "Коротко": "brief", "Подробно": "detailed", "Наставник": "mentor"}
 
-# Контакт поддержки: тот же, что в Telegram и на сайте.
-SUPPORT_URL = "https://t.me/skyp_t0n"
-SUPPORT_HANDLE = "@skyp_t0n"
+SUPPORT_URL = "https://gyertai.onrender.com/help"
 
 HELP_TEXT = "\n".join([
-    "GyertAI — команды и поддержка",
+    "GyertAI — справка по командам",
     "",
     "/draw описание — нарисовать картинку, например /draw закат над городом",
     "🎙 у поля ввода — голосовое общение",
     "🔊 Голосовые ответы — ползунок в строке ниже: ответ приходит голосовым сообщением",
     "🧹 Очистить — сбросить память диалога",
     "",
-    f"Поддержка: {SUPPORT_HANDLE} — {SUPPORT_URL}",
-    "Пишите туда, если возникла ошибка или вопрос по подписке.",
+    "Справка о входе и истории доступна под полем ввода.",
 ])
 
 # Цвет статуса в нижней HUD-строке — по состоянию ядра.
@@ -83,7 +81,7 @@ STATUS_COLORS = {
 class GyertDesktopApp(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title("GyertAI — Desktop")
+        self.title(f"GyertAI · {BRAND}")
         self.geometry("680x900")
         self.minsize(600, 760)
         self.configure(fg_color=C_BG)
@@ -263,10 +261,10 @@ class GyertDesktopApp(ctk.CTk):
         self.send_btn.grid(row=0, column=2, padx=(0, 6))
 
         authors = ctk.CTkFrame(composer, fg_color="transparent")
-        authors.grid(row=3, column=0, pady=(8, 12))
+        authors.grid(row=3, column=0, pady=(8, 4))
 
         ctk.CTkButton(
-            authors, text="Поддержка", width=78, height=20, corner_radius=6,
+            authors, text="Справка", width=78, height=20, corner_radius=6,
             fg_color="transparent", hover_color=C_PANEL_2, text_color=C_MUTED,
             font=ctk.CTkFont(family=MONO, size=9),
             command=lambda: webbrowser.open(SUPPORT_URL)
@@ -282,6 +280,23 @@ class GyertDesktopApp(ctk.CTk):
         self.live_button.pack(side="left", padx=6)
         ctk.CTkButton(authors, text="Canvas", width=76, height=24,
                       command=lambda: self.open_canvas("")).pack(side="left")
+
+        footer = ctk.CTkFrame(composer, fg_color="transparent")
+        footer.grid(row=4, column=0, pady=(0, 8))
+        font = ctk.CTkFont(family=UI, size=12)
+        ctk.CTkLabel(footer, text=BRAND, text_color=C_TEXT, font=font, height=17).pack()
+        links = ctk.CTkFrame(footer, fg_color="transparent")
+        links.pack()
+        for index, (path, title) in enumerate(PUBLIC_LINKS):
+            if index:
+                ctk.CTkLabel(links, text="·", text_color=C_MUTED, height=22).pack(side="left")
+            ctk.CTkButton(
+                links, text=title, width=0, height=22, fg_color="transparent",
+                hover_color=C_PANEL_2, text_color=C_TEXT, font=font,
+                command=lambda route=path: webbrowser.open(self.client.base.rstrip("/") + route),
+            ).pack(side="left")
+        ctk.CTkLabel(footer, text=copyright_line() + "\n" + FOUNDER,
+                     text_color=C_MUTED, font=font, height=32).pack()
 
     def open_canvas(self, content):
         window = ctk.CTkToplevel(self)

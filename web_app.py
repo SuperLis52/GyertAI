@@ -1,7 +1,7 @@
 import os
 import base64
 import json
-from fastapi.responses import StreamingResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
 import uuid
 import asyncio
 from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, HTTPException, Request, Response
@@ -27,10 +27,11 @@ import hosted_auth
 from weakref import WeakValueDictionary
 from audio_sources import analyze_audio_sources
 from image_study import MAX_IMAGE_BYTES, analyze_image, prepare_image
-from ai_core import AUDIO_ACTIONS
+from ai_core import AUDIO_ACTIONS, CURRENT_MODEL, TRANSCRIPTION_MODEL
+import public_pages
 
 from max_school import router as max_router
-app = FastAPI(title="GyertAI — Web & Station OS")
+app = FastAPI(title="GyertAI · Gyert Etc.")
 app.include_router(max_router)
 app.include_router(hosted_auth.router)
 from documents import router as document_router
@@ -38,9 +39,7 @@ app.include_router(document_router)
 os.makedirs("temp_audio", exist_ok=True)
 app.mount("/audio", StaticFiles(directory="temp_audio"), name="audio")
 
-# Контакт поддержки: показывается в справке на сайте.
-SUPPORT_URL = "https://t.me/skyp_t0n"
-SUPPORT_HANDLE = "@skyp_t0n"
+SUPPORT_URL = "/help"
 
 # Рисование картинок доступно только по команде /draw — как и в Telegram-боте.
 DRAW_COMMAND = "/draw"
@@ -59,7 +58,8 @@ HTML_TEMPLATE = """
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <script>document.documentElement.dataset.theme = localStorage.getItem('gyert_theme') || 'light';</script>
-<title>GyertAI — независимый искусственный интеллект</title>
+<title>GyertAI · Gyert Etc.</title>
+<meta name="description" content="GyertAI — ИИ-помощник бренда Gyert Etc. для работы с текстами, документами, изображениями и аудио.">
 <!--{{FAVICON}}-->
 <!--{{TELEGRAM_SDK}}-->
 <style>
@@ -500,7 +500,19 @@ HTML_TEMPLATE = """
 #style-options button:hover,#style-options button[aria-pressed=true]{background:color-mix(in srgb,currentColor 9%,transparent)}
 #style-options button[aria-pressed=true]::after{content:"✓";float:right}
 #style-options small{display:block;opacity:.7;margin-top:4px}
-.settings-menu .attachment-options{max-height:65dvh;overflow:auto}
+.settings-menu .attachment-options{max-height:65dvh;width:min(320px,calc(100vw - 42px));overflow:auto}
+.settings-menu .attachment-options .btn{white-space:normal}
+.settings-support{display:block;margin:2px 0}
+@media(max-width:600px){
+    .chat-area{padding:16px 16px 8px}
+    .welcome{padding:8px 0}
+    .welcome p{margin:12px 0 16px;font-size:1rem}
+    .suggestions .btn{padding:10px 12px;white-space:normal}
+    .welcome .gyert-footer{margin-top:20px;padding:12px 0}
+}
+/*GYERT_FOOTER_CSS*/
+.settings-menu .gyert-footer{margin:8px 0 0;padding:12px 4px}
+.modal .gyert-footer{margin:12px 0 0;padding-bottom:0}
 </style>
 </head>
 <body>
@@ -545,7 +557,7 @@ HTML_TEMPLATE = """
         <button class="btn btn-clear" onclick="showLibrary()">Чаты</button>
         <button class="btn btn-clear" onclick="clearChat()">Новый чат</button>
         <button class="btn btn-clear" onclick="openAccount()">Аккаунт</button>
-        <a class="btn btn-clear btn-help" href="https://t.me/skyp_t0n" target="_blank" rel="noopener">Поддержка</a>
+        <a class="btn btn-clear btn-help" href="{{SUPPORT_URL}}" target="_blank" rel="noopener noreferrer">Справка</a>
     </div>
 </header>
 
@@ -564,6 +576,7 @@ HTML_TEMPLATE = """
             <button class="btn btn-clear" onclick="document.getElementById('analysis-file').click()">Задачи из аудио</button>
             <button class="btn btn-clear" onclick="choosePhoto('study')">Проверить знания</button>
         </div>
+        <!--{{PUBLIC_FOOTER}}-->
     </section>
     <div class="chat-inner" id="chat-inner" role="log" aria-label="Диалог"></div>
 </main>
@@ -583,6 +596,8 @@ HTML_TEMPLATE = """
                 <button class="btn btn-clear" type="button" onclick="showAnalysisHistory()">История разборов</button>
                 <button class="btn btn-clear" type="button" onclick="openSharedChat()">Открыть общий диалог</button>
                 <button class="btn btn-clear" type="button" onclick="exportConversation()">Скачать диалог</button>
+                <a class="btn btn-clear settings-support" href="{{SUPPORT_URL}}" target="_blank" rel="noopener noreferrer">Справка</a>
+                <!--{{PUBLIC_FOOTER}}-->
             </div>
         </details>
         <input type="file" id="photo-file" accept="image/jpeg,image/png,image/webp" hidden onchange="attachPhoto(this)">
@@ -652,7 +667,7 @@ HTML_TEMPLATE = """
 
 <div class="modal-backdrop" id="acc-modal">
     <div class="modal">
-        <h3>АККАУНТ GYERT AI</h3>
+        <h3>Аккаунт GyertAI</h3>
 
         <div id="acc-guest">
             <!--{{HOSTED_SIGNIN}}-->
@@ -716,6 +731,7 @@ HTML_TEMPLATE = """
 
         <div class="acc-msg" id="acc-msg"></div>
         <button class="btn btn-clear" onclick="closeAccount()">Закрыть</button>
+        <!--{{PUBLIC_FOOTER}}-->
     </div>
 </div>
 
@@ -731,7 +747,7 @@ HTML_TEMPLATE = """
     // дневной лимит запросов для тех, у кого нет аккаунта.
     let sessionId = localStorage.getItem('gyert_sid');
     if (!sessionId) {
-        sessionId = "web_" + Math.random().toString(36).substring(7);
+        sessionId = "web_" + crypto.randomUUID();
         localStorage.setItem('gyert_sid', sessionId);
     }
     let mediaRecorder, audioChunks = [], isRecording = false, typingRow = null;
@@ -746,14 +762,14 @@ HTML_TEMPLATE = """
     });
 
     const HELP_TEXT = [
-        "🧭 GyertAI — команды и поддержка",
+        "🧭 GyertAI — справка по командам",
         "",
         "/draw описание — нарисовать картинку, например /draw закат над городом",
         "🎙 кнопка у поля ввода — голосовое общение",
         "🔊 Голосовые ответы — ползунок над полем ввода: ответ приходит голосовым сообщением",
         "👤 Аккаунт — вход, подписка, промокод",
         "",
-        "💬 Поддержка: @skyp_t0n — https://t.me/skyp_t0n",
+        "💬 Откройте «Справку» в настройках.",
         "Пишите туда, если не приходит код подтверждения или не активируется подписка.",
     ].join(String.fromCharCode(10));
 
@@ -890,10 +906,10 @@ HTML_TEMPLATE = """
         const file = input.files[0];
         input.value = '';
         if (!file || isBusy || isRecording || textInput.disabled) return;
-        if (/\.(jpe?g|png|webp)$/i.test(file.name)) {
+        if (/\\.(jpe?g|png|webp)$/i.test(file.name)) {
             selectPhoto(file, 'photo');
-        } else if (/\.(txt|md|pdf|docx|csv)$/i.test(file.name)) {
-            const extract = /\.(pdf|docx)$/i.test(file.name);
+        } else if (/\\.(txt|md|pdf|docx|csv)$/i.test(file.name)) {
+            const extract = /\\.(pdf|docx)$/i.test(file.name);
             if (extract && file.size > 5 * 1024 * 1024) return setVoiceStatus('Документ до 5 МБ.');
             if (!extract && file.size > 24 * 1024) return setVoiceStatus('Выберите текстовый файл до 24 КБ.');
             try {
@@ -919,7 +935,7 @@ HTML_TEMPLATE = """
             } catch {
                 setVoiceStatus('Не удалось прочитать файл.');
             }
-        } else if (/\.(wav|mp3|m4a|ogg|flac|webm|mp4|mpeg|mpga)$/i.test(file.name)) {
+        } else if (/\\.(wav|mp3|m4a|ogg|flac|webm|mp4|mpeg|mpga)$/i.test(file.name)) {
             analyzeFile({files: [file], value: ''});
         } else {
             setVoiceStatus('Поддерживаются фото, аудио и файлы TXT, Markdown, CSV, PDF и DOCX.');
@@ -1312,7 +1328,7 @@ HTML_TEMPLATE = """
         try {
             const result = await requestPhoto(selected, prompt, mode, previousHint.slice(0, 1800));
             if (previousQuestions.length) {
-                const normalize = value => value.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+                const normalize = value => value.toLocaleLowerCase().replace(/\\s+/g, ' ').trim();
                 const old = new Set(previousQuestions.map(item => normalize(item.question)));
                 result.questions = (result.questions || []).filter(item => !old.has(normalize(item.question)));
                 if (!result.questions.length) {
@@ -2146,6 +2162,9 @@ def _render_page(app_mode: bool = False) -> str:
     прежний светящийся круг.
     """
     page = HTML_TEMPLATE.replace("{{APP_MODE}}", "true" if app_mode else "false")
+    page = page.replace("{{SUPPORT_URL}}", SUPPORT_URL)
+    page = page.replace("/*GYERT_FOOTER_CSS*/", public_pages.FOOTER_CSS)
+    page = page.replace("<!--{{PUBLIC_FOOTER}}-->", public_pages.footer(new_tab=True))
     from pathlib import Path
     page = page.replace("/*GYERT_CONTROLS*/", Path(__file__).with_name("controls.js").read_text(encoding="utf-8"))
     telegram_sdk = (
@@ -2188,6 +2207,45 @@ async def index(): return _render_page(False)
 
 @app.get("/app", response_class=HTMLResponse)
 async def mini_app(): return _render_page(True)
+
+
+@app.get("/healthz", include_in_schema=False)
+def health():
+    return {"ok": True}
+
+
+@app.get("/readyz", include_in_schema=False)
+def readiness():
+    try:
+        accounts.conn.execute("SELECT 1").fetchone()
+    except Exception:
+        return JSONResponse(status_code=503, content={"ok": False})
+    return {"ok": True}
+
+
+@app.get("/help", response_class=HTMLResponse)
+def help_page():
+    return public_pages.help_page()
+
+
+@app.get("/privacy", response_class=HTMLResponse)
+async def privacy():
+    return public_pages.privacy_page(shared_chat.MAX_TURNS)
+
+
+@app.get("/terms", response_class=HTMLResponse)
+async def terms():
+    return public_pages.terms_page()
+
+
+@app.get("/about", response_class=HTMLResponse)
+async def about():
+    return public_pages.about_page(CURRENT_MODEL, TRANSCRIPTION_MODEL)
+
+
+@app.get("/legal", include_in_schema=False)
+async def legal():
+    return RedirectResponse("/about", status_code=308)
 
 
 @app.get("/api/image-provider")
@@ -2334,8 +2392,8 @@ async def api_chat_text(
             }
         try:
             hosted_image = await provider_image(prompt)
-        except RuntimeError as error:
-            return JSONResponse(status_code=503, content={"error": str(error)})
+        except RuntimeError:
+            return JSONResponse(status_code=503, content={"error": "Сервис изображений временно недоступен."})
         if hosted_image is None:
             image = image_url(await enhance_image_prompt(prompt))
         else:
@@ -2383,7 +2441,8 @@ async def api_chat_text(
             await text_to_speech(reply, os.path.join("temp_audio", audio_filename))
             result["audio_url"] = f"/audio/{audio_filename}"
         return result
-    except Exception as e: return JSONResponse(status_code=500, content={"error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=502, content={"error": "Ответ недоступен. Повторите попытку позже."})
 
 @app.post("/api/photo")
 async def api_photo(file: UploadFile = File(...), text: str = Form(""), mode: str = Form("photo"),
@@ -2470,7 +2529,8 @@ async def api_voice(
             "audio_url": f"/audio/{audio_filename}",
             "left": left,
         }
-    except Exception as e: return JSONResponse(status_code=500, content={"error": str(e)})
+    except Exception:
+        return JSONResponse(status_code=502, content={"error": "Ответ недоступен. Повторите попытку позже."})
     finally:
         if os.path.exists(temp_in): os.remove(temp_in)
 
