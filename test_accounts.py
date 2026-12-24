@@ -126,6 +126,30 @@ class IdentityBoundaryTests(unittest.TestCase):
         self.assertEqual(self.a.username_by_token(token), "external_" + subject)
         self.assertEqual(self.a.authenticate(self.name, self.password), self.name)
 
+    def test_session_handles_scope_and_password_proof(self):
+        self.issue_code()
+        self.assertTrue(self.register())
+        current, second, third = [self.a.issue_token(self.name) for _ in range(3)]
+        other = self.a.issue_token(self.name + "_unrelated")
+        data = self.a.account_sessions(current)
+        self.assertTrue(data["can_revoke"])
+        self.assertEqual(len(data["sessions"]), 3)
+        self.assertNotIn(current, str(data))
+        self.assertNotIn(self.a._token_digest(second), str(data))
+        self.assertEqual(sum(s["current"] for s in data["sessions"]), 1)
+        handle = next(s["id"] for s in self.a.account_sessions(second)["sessions"] if s["current"])
+        self.assertIsNone(self.a.username_by_token(handle))
+        self.assertIn("error", self.a.revoke_sessions(current, "others", "wrong"))
+        self.assertIn("error", self.a.revoke_sessions(current, self.a._session_ref(self.a._token_digest(other)),
+                                                      self.password))
+        self.assertEqual(self.a.revoke_sessions(current, handle, self.password)["revoked"], 1)
+        self.assertIsNone(self.a.username_by_token(second))
+        self.assertIsNone(self.a.revoke_sessions(second, "others", self.password))
+        self.assertEqual(self.a.revoke_sessions(current, "others", self.password)["revoked"], 1)
+        self.assertIsNone(self.a.username_by_token(third))
+        self.assertEqual(self.a.username_by_token(current), self.name)
+        self.assertEqual(self.a.username_by_token(other), self.name + "_unrelated")
+
     def test_rate_limit(self):
         for _ in range(10):
             self.assertTrue(self.a.allow_attempt(self.name, 10))

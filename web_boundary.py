@@ -13,7 +13,7 @@ GUEST = "__Host-gyertai-guest"
 # A conversation selector never authorizes access by itself.
 _GUEST_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _REGISTRATION = frozenset({
-    "/api/account/login", "/api/account/send_code", "/api/account/register",
+    "/api/account/login", "/api/account/send_code", "/api/account/register", "/api/account/sessions/revoke",
     "/api/signin/email", "/api/signin/email/verify", "/api/app/auth",
 })
 _MEDIA = {"/api/voice", "/api/photo", "/api/document", "/api/esp32_audio"}

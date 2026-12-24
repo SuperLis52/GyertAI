@@ -77,7 +77,15 @@ def run():
             expect(desktop.locator("#chat-inner .row.ai")).to_contain_text("Ellis A. G. Zamotti")
             desktop.reload()
             expect(desktop.locator("#chat-inner .row.ai")).to_have_count(1)
-            assert not errors, errors
+            phone.locator("button[onclick='openAccount()']").click()
+            phone.locator("#session-manager summary").click()
+            expect(phone.locator("#session-rows .acc-line")).to_have_count(2)
+            phone.locator("#session-password").fill(password)
+            phone.locator("#end-others").click()
+            expect(phone.locator("#session-rows .acc-line")).to_have_count(1)
+            desktop.evaluate("window.dispatchEvent(new Event('online'))")
+            expect(desktop.locator("#chat-inner .row.ai")).to_have_count(0)
+            assert errors == [("/api/shared/revision", 401)], errors
             browser.close()
 
 

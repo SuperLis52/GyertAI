@@ -422,6 +422,64 @@ def drop_token(token: str):
         conn.commit()
 
 
+def _session_ref(stored):
+    # A UI handle is never accepted as a login credential or a database key.
+    return "session." + hashlib.sha256(("session:" + stored).encode()).hexdigest()
+
+
+def account_sessions(token):
+    keys = _token_keys(token)
+    if not keys:
+        return None
+    own = conn.execute(
+        "SELECT username, password_hash FROM users WHERE username IN "
+        "(SELECT username FROM auth_tokens WHERE token IN (?, ?))", keys,
+    ).fetchone()
+    if not own:
+        return None
+    rows = conn.execute(
+        "SELECT token, created_at FROM auth_tokens WHERE username=? ORDER BY created_at DESC, token",
+        (own["username"],),
+    ).fetchall()
+    return {
+        "can_revoke": bool(own["password_hash"]),
+        "sessions": [{"id": _session_ref(row["token"]), "created_at": row["created_at"],
+                      "current": row["token"] in keys} for row in rows],
+    }
+
+
+def revoke_sessions(token, target, password):
+    keys = _token_keys(token)
+    if not keys or not isinstance(target, str):
+        return None
+    own = conn.execute(
+        "SELECT username, login, password_hash FROM users WHERE username IN "
+        "(SELECT username FROM auth_tokens WHERE token IN (?, ?))", keys,
+    ).fetchone()
+    if not own:
+        return None
+    if not own["password_hash"] or authenticate(own["login"], password) != own["username"]:
+        return {"error": "Проверьте пароль аккаунта."}
+    condition = ""
+    args = [own["username"], *keys, *keys, own["password_hash"]]
+    if target != "others":
+        rows = conn.execute("SELECT token FROM auth_tokens WHERE username=?", (own["username"],)).fetchall()
+        found = next((row["token"] for row in rows if row["token"] not in keys
+                      and _session_ref(row["token"]) == target), None)
+        if not found:
+            return {"error": "Сеанс недоступен."}
+        condition = " AND token=?"
+        args.append(found)
+    removed = conn.execute(
+        "DELETE FROM auth_tokens WHERE username=? AND token NOT IN (?, ?) AND EXISTS "
+        "(SELECT 1 FROM auth_tokens a JOIN users u ON a.username=u.username "
+        "WHERE a.username=auth_tokens.username AND a.token IN (?, ?) AND u.password_hash=?)" +
+        condition + " RETURNING created_at", tuple(args),
+    ).fetchall()
+    conn.commit()
+    return {"ok": True, "revoked": len(removed)}
+
+
 # --- Состояние аккаунта и лимиты ---------------------------------------------
 
 def has_account(username: str) -> bool:

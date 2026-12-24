@@ -381,6 +381,11 @@ HTML_TEMPLATE = """
     .chat-area { padding: clamp(20px, 5vh, 60px) 16px 16px; min-height: 0; }
     .chat-inner { max-width: 760px; gap: 20px; }
     .welcome { margin: auto; width: min(100%, 760px); padding: 24px 12px; }
+    #session-manager [hidden] {display:none!important}
+    #session-manager {margin-top:12px}
+    #session-manager summary {cursor:pointer;padding:9px 0;font-weight:600}
+    #session-manager .acc-line {gap:8px;align-items:center;flex-wrap:wrap}
+    #session-manager .acc-line .btn {width:auto}
     .welcome[hidden] { display: none; }
     .welcome-logo { width: 88px; height: 88px; object-fit: contain; margin-bottom: 12px; }
     .welcome h1 { font-size: clamp(2.2rem, 5vw, 4rem); line-height: 1.04; letter-spacing: -.055em; }
@@ -728,6 +733,15 @@ HTML_TEMPLATE = """
                 <textarea class="field" id="memory" maxlength="1500" placeholder="Что учитывать в ответах во всех ваших чатах?"></textarea>
                 <button class="btn btn-clear" onclick="saveProfile()">Сохранить профиль, тему и стиль</button>
                 <button class="btn btn-clear" onclick="eraseMemory()">Очистить память профиля</button>
+            </details>
+            <details id="session-manager" ontoggle="if(this.open) loadSessions()">
+                <summary>Сеансы аккаунта</summary>
+                <p class="hint">Время входа показано по часам этого устройства. Для завершения других сеансов нужен пароль GyertAI.</p>
+                <input class="field" id="session-password" type="password" autocomplete="current-password"
+                       aria-label="Пароль для подтверждения" placeholder="Текущий пароль">
+                <div id="session-rows"></div>
+                <button class="btn btn-clear" id="end-others" type="button" onclick="endSession('others')" hidden>Завершить другие сеансы</button>
+                <p id="session-result" role="status" class="hint"></p>
             </details>
             <div id="desktop-password-pane" hidden>
                 <input class="field" id="desktop-password" type="password" minlength="12" maxlength="128"
@@ -2017,6 +2031,8 @@ HTML_TEMPLATE = """
     }
 
     function closeAccount() {
+        document.getElementById('session-password').value = '';
+        document.getElementById('session-manager').open = false;
         document.getElementById('acc-modal').classList.remove('active');
     }
 
@@ -2061,7 +2077,63 @@ HTML_TEMPLATE = """
         }
     }
 
+    async function loadSessions() {
+        const token = accToken;
+        const rows = document.getElementById('session-rows');
+        const result = document.getElementById('session-result');
+        const all = document.getElementById('end-others');
+        const input = document.getElementById('session-password');
+        all.hidden = true;
+        rows.replaceChildren();
+        try {
+            const data = await accPost('/api/account/sessions', {token});
+            if (token !== accToken) return;
+            if (!data.sessions) throw new Error();
+            input.hidden = !data.can_revoke;
+            if (!data.can_revoke) result.textContent = 'Для управления сеансами сначала задайте пароль в разделе входа для Windows.';
+            for (const session of data.sessions) {
+                const line = document.createElement('div');
+                line.className = 'acc-line';
+                const stamp = document.createElement('span');
+                stamp.textContent = new Date(session.created_at * 1000).toLocaleString('ru-RU');
+                line.append(stamp);
+                if (session.current) line.append('Текущий');
+                else if (data.can_revoke) {
+                    const action = document.createElement('button');
+                    action.className = 'btn btn-clear';
+                    action.textContent = 'Завершить';
+                    action.onclick = () => endSession(session.id);
+                    line.append(action);
+                    all.hidden = false;
+                } else line.append('Другой');
+                rows.append(line);
+            }
+        } catch { result.textContent = 'Не удалось получить сеансы.'; }
+    }
+
+    async function endSession(target) {
+        const token = accToken;
+        const input = document.getElementById('session-password');
+        const status = document.getElementById('session-result');
+        if (!input.value) {
+            input.focus();
+            status.textContent = 'Введите пароль аккаунта.';
+            return;
+        }
+        const password = input.value;
+        input.value = '';
+        try {
+            const data = await accPost('/api/account/sessions/revoke', {token, target, password});
+            if (token !== accToken) return;
+            status.textContent = data.ok ? 'Завершено сеансов — ' + data.revoked : (data.error || 'Войдите снова.');
+            if (data.ok) await loadSessions();
+        } catch { status.textContent = 'Не удалось завершить сеанс.'; }
+    }
+
     function accForget() {
+        document.getElementById('session-manager').open = false;
+        document.getElementById('session-rows').replaceChildren();
+        document.getElementById('session-result').textContent = '';
         sharedChatOpen = false;
         temporaryChat = false;
         currentChat = '';
@@ -2761,6 +2833,25 @@ async def api_account_login(request: Request):
     if not username:
         return _deny("Неверный логин или пароль.")
     return {"ok": True, "token": accounts.issue_token(username), "username": username}
+
+@app.post("/api/account/sessions")
+async def api_sessions(request: Request):
+    data = await request.json()
+    result = await asyncio.to_thread(accounts.account_sessions, data.get("token"))
+    if result is None:
+        raise HTTPException(401, "Войдите снова.")
+    return result
+
+
+@app.post("/api/account/sessions/revoke")
+async def api_revoke_sessions(request: Request):
+    data = await request.json()
+    result = await asyncio.to_thread(accounts.revoke_sessions, data.get("token"), data.get("target"),
+                                     data.get("password"))
+    if result is None:
+        raise HTTPException(401, "Войдите снова.")
+    return result
+
 
 @app.post("/api/account/logout")
 async def api_account_logout(request: Request):
