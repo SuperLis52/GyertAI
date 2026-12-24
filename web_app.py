@@ -687,7 +687,7 @@ HTML_TEMPLATE = """
                 <button class="btn btn-clear" onclick="accSendCode()">Получить код в Telegram</button>
                 <input class="field" id="r-code" placeholder="6-значный код из Telegram">
                 <input class="field" id="r-login" placeholder="Придумайте логин">
-                <input class="field" id="r-pass" type="password" placeholder="Придумайте пароль">
+                <input class="field" id="r-pass" type="password" minlength="12" maxlength="128" placeholder="Пароль · от 12 до 128 символов">
                 <button class="btn btn-live" onclick="accRegister()">Создать аккаунт</button>
                 <div class="hint">
                     Код приходит от бота подтверждений
@@ -2703,7 +2703,7 @@ async def api_account_register(request: Request):
 @app.post("/api/account/login")
 async def api_account_login(request: Request):
     data = await request.json()
-    username = accounts.authenticate(data.get("login", ""), data.get("password", ""))
+    username = await asyncio.to_thread(accounts.authenticate, data.get("login", ""), data.get("password", ""))
     if not username:
         return _deny("Неверный логин или пароль.")
     return {"ok": True, "token": accounts.issue_token(username), "username": username}

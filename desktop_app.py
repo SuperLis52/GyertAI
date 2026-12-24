@@ -28,7 +28,7 @@ import numpy as np
 import pygame
 from PIL import Image
 from desktop_client import DesktopClient
-from public_pages import BRAND, FOUNDER, PUBLIC_LINKS, copyright_line
+from public_pages import BRAND, OWNER, PUBLIC_LINKS, copyright_line
 
 ctk.set_appearance_mode("light")
 ctk.set_default_color_theme("blue")
@@ -295,7 +295,7 @@ class GyertDesktopApp(ctk.CTk):
                 hover_color=C_PANEL_2, text_color=C_TEXT, font=font,
                 command=lambda route=path: webbrowser.open(self.client.base.rstrip("/") + route),
             ).pack(side="left")
-        ctk.CTkLabel(footer, text=copyright_line() + "\n" + FOUNDER,
+        ctk.CTkLabel(footer, text=copyright_line() + "\n" + OWNER,
                      text_color=C_MUTED, font=font, height=32).pack()
 
     def open_canvas(self, content):

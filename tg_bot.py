@@ -64,9 +64,10 @@ def remember_user(event):
     """Запоминает связку юзернейм -> чат: по ней сайт отправляет код подтверждения."""
     username = getattr(event.from_user, "username", None)
     chat_id = _chat_id(event)
-    if username and chat_id is not None:
-        accounts.link_telegram(username, chat_id)
-    return username
+    if not username or chat_id != event.from_user.id:
+        return None
+    accounts.link_telegram(username, chat_id)
+    return username if accounts.chat_id_of(username) == str(chat_id) else None
 
 def user_identity(message: types.Message):
     """Ключ для дневного лимита: аккаунт, если он создан, иначе сам чат."""
@@ -157,7 +158,7 @@ async def cmd_app(message: types.Message):
         reply_markup=builder.as_markup(),
     )
 
-@dp.callback_query(F.data == "help_account")
+@dp.callback_query(F.message.chat.type == "private", F.data == "help_account")
 async def cb_help_account(callback: types.CallbackQuery):
     await callback.answer()
     await show_account(callback)
@@ -212,7 +213,7 @@ def account_text(state, username):
 
 async def show_account(event):
     """Показывает карточку аккаунта. event — Message или CallbackQuery."""
-    username = accounts.normalize_username(getattr(event.from_user, "username", "") or "")
+    username = accounts.normalize_username(remember_user(event))
     state = accounts.account_state(username) if username else None
     text = account_text(state, username)
     markup = account_keyboard(state)
@@ -246,12 +247,12 @@ async def send_code(message: types.Message, username: str):
         )
     await message.answer(text, reply_markup=code_keyboard())
 
-@dp.message(Command("account"))
+@dp.message(Command("account"), F.chat.type == "private")
 async def cmd_account(message: types.Message):
     remember_user(message)
     await show_account(message)
 
-@dp.callback_query(F.data == "acc_create")
+@dp.callback_query(F.message.chat.type == "private", F.data == "acc_create")
 async def cb_account_create(callback: types.CallbackQuery):
     username = remember_user(callback)
     await callback.answer()
@@ -266,7 +267,7 @@ async def cb_account_create(callback: types.CallbackQuery):
         "и подчёркивание.\n\nДля отмены напишите «отмена»."
     )
 
-@dp.callback_query(F.data == "acc_resend")
+@dp.callback_query(F.message.chat.type == "private", F.data == "acc_resend")
 async def cb_account_resend(callback: types.CallbackQuery):
     username = accounts.normalize_username(remember_user(callback) or "")
     await callback.answer()
@@ -281,14 +282,14 @@ async def cb_account_resend(callback: types.CallbackQuery):
         return
     await send_code(callback.message, username)
 
-@dp.callback_query(F.data == "acc_promo")
+@dp.callback_query(F.message.chat.type == "private", F.data == "acc_promo")
 async def cb_account_promo(callback: types.CallbackQuery):
     remember_user(callback)
     await callback.answer()
     AWAITING[_chat_id(callback)] = {"step": "promo"}
     await callback.message.answer("Введите промокод. Для отмены напишите «отмена».")
 
-@dp.callback_query(F.data.in_({"acc_buy_week", "acc_buy_month"}))
+@dp.callback_query(F.message.chat.type == "private", F.data.in_({"acc_buy_week", "acc_buy_month"}))
 async def cb_account_buy(callback: types.CallbackQuery):
     username = accounts.normalize_username(remember_user(callback) or "")
     await callback.answer()
@@ -307,7 +308,7 @@ async def cb_account_buy(callback: types.CallbackQuery):
         reply_markup=builder.as_markup(),
     )
 
-@dp.callback_query(F.data.in_({"acc_stars_week", "acc_stars_month"}))
+@dp.callback_query(F.message.chat.type == "private", F.data.in_({"acc_stars_week", "acc_stars_month"}))
 async def cb_account_buy_stars(callback: types.CallbackQuery):
     username = accounts.normalize_username(remember_user(callback) or "")
     await callback.answer()
@@ -347,7 +348,7 @@ async def on_stars_paid(message: types.Message):
 def in_account_dialog(message: types.Message) -> bool:
     return _chat_id(message) in AWAITING
 
-@dp.message(F.text, in_account_dialog)
+@dp.message(F.text, F.chat.type == "private", in_account_dialog)
 async def handle_account_input(message: types.Message):
     state = AWAITING[_chat_id(message)]
     text = (message.text or "").strip()
@@ -373,12 +374,12 @@ async def handle_account_input(message: types.Message):
             return
         state["login"] = text
         state["step"] = "password"
-        await message.answer("Теперь придумайте пароль (не короче 6 символов).")
+        await message.answer("Теперь придумайте пароль (от 12 до 128 символов).")
         return
 
     if state["step"] == "password":
-        if len(text) < 6:
-            await message.answer("Пароль должен быть не короче 6 символов.")
+        if not 12 <= len(text) <= 128:
+            await message.answer("Пароль должен быть от 12 до 128 символов.")
             return
         state["password"] = text
         state["step"] = "code"
@@ -666,7 +667,7 @@ async def configure_telegram_menu():
             types.BotCommand(command="tts", description="Озвучить текст"),
             types.BotCommand(command="analyze", description="Разобрать голосовое в ответе"),
             types.BotCommand(command="account", description="Аккаунт и подписка"),
-            types.BotCommand(command="help", description="Команды и поддержка"),
+            types.BotCommand(command="help", description="Справка по командам"),
         ])
     except Exception as e:
         print("Не удалось обновить меню команд:", e)

@@ -85,7 +85,7 @@ conn.execute(f"""
 """)
 conn.commit()
 
-PUBLIC_IDENTITY = "GyertAI — ИИ-помощник бренда Gyert Etc. Основатель бренда — Elisei Zamotaev."
+PUBLIC_IDENTITY = "GyertAI — ИИ-помощник бренда Gyert Etc. Основатель бренда — Ellis A. G. Zamotti."
 SYSTEM_PROMPT = f"""
 Ты — GyertAI. {PUBLIC_IDENTITY}
 Gyert Etc. — бренд. Не приписывай ему статус юридического лица, не придумывай оператора или правообладателя.
@@ -197,13 +197,13 @@ def _identity_answer(question: str, prior: list) -> str | None:
             "GyRT Smart 1 пока в планах."
         )
     elif re.search(r"[\u4e00-\u9fff]", question):
-        about = "GyertAI 是 Gyert Etc. 品牌的 AI 助手。品牌创始人是 Elisei Zamotaev。"
+        about = "GyertAI 是 Gyert Etc. 品牌的 AI 助手。品牌创始人是 Ellis A. G. Zamotti。"
         models = (
             f"文本生成配置为通过 Groq 调用 {CURRENT_MODEL}。"
             f"语音识别使用 {TRANSCRIPTION_MODEL}。图像生成使用 {image}。GyRT Smart 1 仍处于规划阶段。"
         )
     else:
-        about = "GyertAI is the AI assistant of the Gyert Etc. brand, founded by Elisei Zamotaev."
+        about = "GyertAI is the AI assistant of the Gyert Etc. brand, founded by Ellis A. G. Zamotti."
         models = (
             f"GyertAI is configured to use {CURRENT_MODEL} via Groq for text generation "
             f"and {TRANSCRIPTION_MODEL} for speech recognition. Image generation uses {image}. "
@@ -663,7 +663,7 @@ def prepare_text_for_speech(text: str) -> str:
     clean = _EMOJI_RE.sub(" ", str(text).split("\n\nИсточники\n")[0])
     clean = _MARKUP_RE.sub(" ", forecast_speech(clean))
     # Исправляем произношение бренда на правильное русское звучание
-    clean = clean.replace("Elisei Zamotaev", "Елисей Замотаев")
+    clean = clean.replace("Ellis A. G. Zamotti", "Эллис Эй Джи Замотти")
     clean = re.sub(r'Gyert\s+Etc\.?', 'Герт Этк', clean, flags=re.IGNORECASE)
     clean = re.sub(r'Gyert\s*AI', 'Гертэйай', clean, flags=re.IGNORECASE)
     clean = re.sub(r'GyertStation', 'Гертстейшон', clean, flags=re.IGNORECASE)

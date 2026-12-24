@@ -9,6 +9,17 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: gyertai_ci
+          POSTGRES_PASSWORD: local_ci_only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d gyertai_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v6
         with:
@@ -24,3 +35,9 @@ jobs:
           GYERT_DATABASE_URL: ""
           GYERT_DB_PATH: ":memory:"
         run: python -m unittest discover -v
+
+      - name: Verify the same identity contract on a disposable PostgreSQL database
+        env:
+          PGPASSWORD: local_ci_only
+          GYERT_CI_POSTGRES: "1"
+        run: python -m unittest -v test_accounts

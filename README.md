@@ -1,6 +1,6 @@
 # GyertAI
 
-ИИ-помощник бренда Gyert Etc. Основатель бренда — Elisei Zamotaev.
+ИИ-помощник бренда Gyert Etc. Основатель бренда — Ellis A. G. Zamotti.
 
 [Приложение](https://gyertai.onrender.com) · [Privacy Policy](https://gyertai.onrender.com/privacy) · [Terms of Service](https://gyertai.onrender.com/terms) · [About Us](https://gyertai.onrender.com/about)
 

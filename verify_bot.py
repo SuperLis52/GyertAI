@@ -22,11 +22,11 @@ dp = Dispatcher()
 
 def remember(message: types.Message):
     username = getattr(message.from_user, "username", None)
-    if username:
+    if username and message.chat.type == "private" and message.chat.id == message.from_user.id:
         accounts.link_verify_chat(username, message.chat.id)
 
 
-@dp.message(CommandStart())
+@dp.message(CommandStart(), F.chat.type == "private")
 async def cmd_start(message: types.Message):
     remember(message)
     await message.answer(
@@ -38,7 +38,7 @@ async def cmd_start(message: types.Message):
     )
 
 
-@dp.message(F.text)
+@dp.message(F.text, F.chat.type == "private")
 async def handle_text(message: types.Message):
     remember(message)
     await message.answer(

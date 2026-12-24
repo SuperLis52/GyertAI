@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from html import escape
 
 BRAND = "Gyert Etc."
-FOUNDER = "Founded by Elisei Zamotaev."
+OWNER = "Brand owner · Ellis A. G. Zamotti"
 PUBLIC_LINKS = (
     ("/privacy", "Privacy Policy"),
     ("/terms", "Terms of Service"),
@@ -35,7 +35,7 @@ def footer(*, new_tab=False):
 <strong>{BRAND}</strong>
 <nav aria-label="Gyert Etc.">{links}</nav>
 <div>{copyright_line()}</div>
-<div>{FOUNDER}</div>
+<div>{OWNER}</div>
 </footer>"""
 
 
@@ -44,6 +44,7 @@ DRAFT = "Проект документа. Условия и сведения о�
 
 def privacy_page(max_turns):
     return _page("Политика конфиденциальности", DRAFT, [
+        ("О бренде", "Gyert Etc. — незарегистрированный бренд. Ellis A. G. Zamotti — неофициальное имя владельца бренда. Его настоящее имя — Елисей Замотаев."),
         ("Что получает GyertAI",
          "Сервер обрабатывает запросы, ответы, голосовые записи, расшифровки, изображения, "
          "документы и правки в Canvas. Для ответа могут использоваться память профиля, "
@@ -111,7 +112,7 @@ def terms_page():
 def about_page(text_model, speech_model):
     return _page("О GyertAI", "ИИ-помощник бренда Gyert Etc.", [
         ("О проекте",
-         "Основатель Gyert Etc. — Elisei Zamotaev. Gyert Etc. обозначает бренд. "
+         "Основатель Gyert Etc. — Ellis A. G. Zamotti. Gyert Etc. обозначает бренд. "
          "GyertAI помогает обсуждать идеи, работать с текстами, разбирать изображения "
          "и голосовые записи в браузере, Telegram и приложении для Windows."),
         ("Модели и сервисы",

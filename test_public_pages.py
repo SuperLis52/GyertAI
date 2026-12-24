@@ -88,7 +88,8 @@ class PublicPagesTests(unittest.TestCase):
                 self.assertIn('href="/about">About Us</a>', page)
                 year = datetime.now(timezone.utc).year
                 self.assertIn(f"© {year} Gyert Etc. All rights reserved.", page)
-                self.assertIn("Founded by Elisei Zamotaev.", page)
+                self.assertEqual("Елисей Замотаев" in page, path == "/privacy")
+                self.assertIn("Brand owner · Ellis A. G. Zamotti", page)
 
     def test_alias_and_trailing_slash(self):
         for path, target in (("/legal", "/about"), ("/privacy/", "/privacy"),

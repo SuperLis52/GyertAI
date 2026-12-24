@@ -12,6 +12,8 @@ import re
 import secrets
 import sqlite3
 import time
+import threading
+from collections import OrderedDict, deque
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -123,7 +125,7 @@ conn.commit()
 
 
 def normalize_username(username: str) -> str:
-    return (username or "").strip().lstrip("@").lower()
+    return username.strip().lstrip("@").lower() if isinstance(username, str) else ""
 
 
 def _now() -> int:
@@ -147,12 +149,12 @@ def _iso(ts: int) -> str:
 def link_telegram(username: str, chat_id: str):
     """Запоминает, какому юзернейму принадлежит чат: по этому адресу уходит код."""
     username = normalize_username(username)
-    if not username:
+    if not _LOGIN_RE.fullmatch(username) or not re.fullmatch(r"[1-9][0-9]{0,18}", str(chat_id)):
         return
     conn.execute(
         "INSERT INTO users (username, chat_id, created_at) VALUES (?, ?, ?) "
         "ON CONFLICT(username) DO UPDATE SET chat_id=excluded.chat_id "
-        "WHERE users.password_hash IS NULL OR users.chat_id=excluded.chat_id "
+        "WHERE (users.password_hash IS NULL AND (users.verify_chat_id IS NULL OR users.verify_chat_id=excluded.chat_id)) OR users.chat_id=excluded.chat_id "
         "OR (users.chat_id IS NULL AND users.verify_chat_id=excluded.chat_id)",
         (username, str(chat_id), _now()),
     )
@@ -187,12 +189,12 @@ def chat_id_of(username: str):
 def link_verify_chat(username: str, chat_id: str):
     """Запоминает чат в боте подтверждений: туда уходит код для входа на сайте."""
     username = normalize_username(username)
-    if not username:
+    if not _LOGIN_RE.fullmatch(username) or not re.fullmatch(r"[1-9][0-9]{0,18}", str(chat_id)):
         return
     conn.execute(
         "INSERT INTO users (username, verify_chat_id, created_at) VALUES (?, ?, ?) "
         "ON CONFLICT(username) DO UPDATE SET verify_chat_id=excluded.verify_chat_id "
-        "WHERE users.password_hash IS NULL OR users.verify_chat_id=excluded.verify_chat_id "
+        "WHERE (users.password_hash IS NULL AND (users.chat_id IS NULL OR users.chat_id=excluded.verify_chat_id)) OR users.verify_chat_id=excluded.verify_chat_id "
         "OR (users.verify_chat_id IS NULL AND users.chat_id=excluded.verify_chat_id)",
         (username, str(chat_id), _now()),
     )
@@ -212,14 +214,17 @@ def telegram_user_from_init_data(init_data: str):
     Telegram подписывает initData ключом, производным от токена бота: если подпись
     сходится, данные не подделаны и мини-приложению можно доверять.
     """
-    if not init_data or not BOT_TOKEN:
+    if not isinstance(init_data, str) or not 1 <= len(init_data) <= 8192 or not BOT_TOKEN:
         return None
     try:
-        pairs = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
+        fields = urllib.parse.parse_qsl(init_data, keep_blank_values=True, max_num_fields=32, strict_parsing=True)
+        pairs = dict(fields)
+        if len(pairs) != len(fields) or not -30 <= _now() - int(pairs.get("auth_date", "")) <= 3600:
+            return None
     except ValueError:
         return None
     received_hash = pairs.pop("hash", "")
-    if not received_hash:
+    if not re.fullmatch("[a-f0-9]{64}", received_hash):
         return None
 
     check_string = "\n".join(f"{key}={value}" for key, value in sorted(pairs.items()))
@@ -228,49 +233,77 @@ def telegram_user_from_init_data(init_data: str):
     if not hmac.compare_digest(calculated, received_hash):
         return None
     try:
-        return json.loads(pairs.get("user") or "{}") or None
-    except ValueError:
+        user = json.loads(pairs.get("user") or "{}")
+        if (isinstance(user, dict) and type(user.get("id")) is int and user["id"] > 0
+                and _LOGIN_RE.fullmatch(normalize_username(user.get("username")))):
+            return user
+        return None
+    except (ValueError, RecursionError):
         return None
 
 
 # --- Регистрация и вход -------------------------------------------------------
 
-def send_login_code(username: str):
-    """Создаёт 6-значный код и отправляет его через бота подтверждений."""
-    username = normalize_username(username)
-    if not username:
-        return False, "Укажите юзернейм из Telegram (например, @elisey)."
+def _proof(username, chat_id, expires, code):
+    # The current recipient is part of the proof. A change of Telegram ID invalidates a code.
+    data = f"gyertai:registration:v1:{username}:{chat_id}:{expires}:{code}"
+    return hmac.new(VERIFY_BOT_TOKEN.encode(), data.encode(), "sha256").hexdigest()
 
+
+def send_login_code(username: str):
+    username = normalize_username(username)
+    if not _LOGIN_RE.fullmatch(username) or not VERIFY_BOT_TOKEN:
+        return False, "Проверьте имя пользователя и настройки входа через Telegram."
     chat_id = verify_chat_id_of(username)
-    if not chat_id:
-        return False, ("Не нашли этот юзернейм. Напишите любое сообщение нашему боту "
-                       "подтверждений в Telegram — и повторите попытку.")
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", str(chat_id)):
+        return False, "Сначала напишите боту подтверждений в личный чат Telegram."
 
     code = f"{secrets.randbelow(1000000):06d}"
-    conn.execute(
+    expires = _now() + CODE_TTL
+    proof = "0:" + _proof(username, chat_id, expires, code)
+    row = conn.execute(
         "INSERT INTO login_codes (username, code, expires_at) VALUES (?, ?, ?) "
-        "ON CONFLICT(username) DO UPDATE SET code=excluded.code, expires_at=excluded.expires_at",
-        (username, code, _now() + CODE_TTL),
-    )
+        "ON CONFLICT(username) DO UPDATE SET code=excluded.code, expires_at=excluded.expires_at "
+        "WHERE login_codes.expires_at <= ? RETURNING username",
+        (username, proof, expires, expires - 60),
+    ).fetchone()
     conn.commit()
-
+    if not row:
+        return False, "Повторный запрос возможен через минуту."
     if not send_telegram_message(
-        chat_id,
-        f"🔐 Код подтверждения GyertAI: <b>{code}</b>\nОн действует 10 минут.",
+        chat_id, f"🔐 Код подтверждения GyertAI: <b>{code}</b>\nОн действует 10 минут.",
         token=VERIFY_BOT_TOKEN,
     ):
-        return False, "Не удалось отправить код в Telegram. Проверьте, что бот не заблокирован."
+        conn.execute("UPDATE login_codes SET code=NULL WHERE username=? AND code=?", (username, proof))
+        conn.commit()
+        return False, "Не удалось отправить код. Проверьте, что бот не заблокирован."
     return True, "Код отправлен в Telegram."
 
 
-def check_login_code(username: str, code: str) -> bool:
+def _verified_code(username, code):
+    if not VERIFY_BOT_TOKEN or not isinstance(code, str) or not re.fullmatch("[0-9]{6}", code.strip()):
+        return None
+    # Reserve one of five attempts before checking the submitted value. Compare-and-set
+    # lets only one worker own a given attempt, even across overlapping deployments.
     row = conn.execute(
-        "SELECT code, expires_at FROM login_codes WHERE username = ?",
-        (normalize_username(username),),
+        "SELECT code, expires_at, verify_chat_id FROM login_codes JOIN users USING (username) "
+        "WHERE username=? AND expires_at>? AND password_hash IS NULL AND login IS NULL",
+        (username, _now()),
     ).fetchone()
-    if not row or row["expires_at"] < _now():
-        return False
-    return hmac.compare_digest(str(row["code"]), (code or "").strip())
+    if not row or not re.fullmatch(r"[0-4]:[a-f0-9]{64}", row["code"] or ""):
+        return None
+    ticket = str(int(row["code"][0]) + 1) + row["code"][1:]
+    claim = conn.execute(
+        "UPDATE login_codes SET code=? WHERE username=? AND code=? AND expires_at>? RETURNING username",
+        (ticket, username, row["code"], _now()),
+    ).fetchone()
+    conn.commit()
+    if not claim:
+        return None
+    proof = _proof(username, row["verify_chat_id"], row["expires_at"], code.strip())
+    if not hmac.compare_digest(row["code"][2:], proof):
+        return None
+    return ticket, row["verify_chat_id"]
 
 
 def login_taken(login: str) -> bool:
@@ -279,40 +312,67 @@ def login_taken(login: str) -> bool:
     ).fetchone())
 
 
-def create_account(username: str, login: str, password: str):
-    """Создаёт аккаунт: логин с паролем для юзернейма из Telegram."""
+def register(username: str, code: str, login: str, password: str):
     username = normalize_username(username)
-    login = (login or "").strip()
-
-    if not _LOGIN_RE.match(login):
+    login = login.strip() if isinstance(login, str) else ""
+    if not _LOGIN_RE.fullmatch(login) or not _LOGIN_RE.fullmatch(username):
         return False, "Логин: 3–32 символа, только латиница, цифры и подчёркивание."
-    if len(password or "") < 6:
-        return False, "Пароль должен быть не короче 6 символов."
+    if not isinstance(password, str) or not 12 <= len(password) <= 128:
+        return False, "Пароль должен содержать от 12 до 128 символов."
+    rejected = False, "Неверный или просроченный код подтверждения. Запросите новый код."
+    claim = _verified_code(username, code)
+    if not claim:
+        return rejected
+    ticket, chat_id = claim
     if login_taken(login):
         return False, "Такой логин уже занят."
-    if not conn.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone():
-        return False, "Сначала напишите нашему боту в Telegram и повторите попытку."
-    if has_account(username):
-        return False, "У этого Telegram-аккаунта уже есть аккаунт GyertAI."
-
     salt = secrets.token_hex(16)
-    conn.execute(
-        "UPDATE users SET login = ?, password_hash = ?, salt = ? WHERE username = ?",
-        (login, _hash_password(password, salt), salt, username),
-    )
-    conn.execute("DELETE FROM login_codes WHERE username = ?", (username,))
+    password_hash = _hash_password(password, salt)
+    try:
+        # A single conditional write binds the password to the verified private chat.
+        # Neither a concurrent request nor a second code can overwrite this account.
+        saved = conn.execute(
+            "UPDATE users SET login=?, password_hash=?, salt=?, chat_id=verify_chat_id "
+            "WHERE username=? AND password_hash IS NULL AND login IS NULL AND verify_chat_id=? "
+            "AND (chat_id IS NULL OR chat_id=verify_chat_id) AND EXISTS "
+            "(SELECT 1 FROM login_codes WHERE username=? AND code=? AND expires_at>?) RETURNING username",
+            (login, password_hash, salt, username, chat_id, username, ticket, _now()),
+        ).fetchone()
+    except Exception as error:
+        if isinstance(error, sqlite3.IntegrityError) or getattr(error, "sqlstate", "") == "23505":
+            return False, "Такой логин уже занят."
+        raise
+    if not saved:
+        return rejected
+    conn.execute("DELETE FROM login_codes WHERE username=? AND code=?", (username, ticket))
     conn.commit()
     return True, "Аккаунт создан."
 
 
-def register(username: str, code: str, login: str, password: str):
-    """Регистрация с сайта: сначала проверяется 6-значный код из Telegram."""
-    if not check_login_code(username, code):
-        return False, "Неверный или просроченный код подтверждения."
-    return create_account(username, login, password)
+_attempts = OrderedDict()
+_attempt_lock = threading.Lock()
+
+
+def allow_attempt(key, limit):
+    now = time.monotonic()
+    with _attempt_lock:
+        times = _attempts.pop(key, deque())
+        while times and times[0] <= now - 60:
+            times.popleft()
+        _attempts[key] = times
+        if len(_attempts) > 8192:
+            _attempts.popitem(last=False)
+        if len(times) >= limit:
+            return False
+        times.append(now)
+        return True
 
 
 def authenticate(login: str, password: str):
+    if (not isinstance(login, str) or not isinstance(password, str)
+            or len(login) > 128 or len(password) > 4096
+            or not allow_attempt(("login", login.strip().casefold()), 10)):
+        return None
     row = conn.execute(
         "SELECT username, password_hash, salt FROM users WHERE login = ?",
         ((login or "").strip(),),
@@ -324,28 +384,41 @@ def authenticate(login: str, password: str):
     return None
 
 
+def _token_digest(token):
+    return "sha256:" + hashlib.sha256(token.encode()).hexdigest()
+
+
+def _token_keys(token):
+    # Old clients keep their existing bearer. Stored digests can never be used as bearers.
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{20,128}", token):
+        return None
+    return _token_digest(token), token
+
+
 def issue_token(username: str) -> str:
     token = secrets.token_urlsafe(24)
     conn.execute(
         "INSERT INTO auth_tokens (token, username, created_at) VALUES (?, ?, ?)",
-        (token, username, _now()),
+        (_token_digest(token), username, _now()),
     )
     conn.commit()
     return token
 
 
 def username_by_token(token: str):
-    if not token:
+    keys = _token_keys(token)
+    if not keys:
         return None
     row = conn.execute(
-        "SELECT username FROM auth_tokens WHERE token = ?", (token,)
+        "SELECT username FROM auth_tokens WHERE token IN (?, ?)", keys
     ).fetchone()
     return row["username"] if row else None
 
 
 def drop_token(token: str):
-    if token:
-        conn.execute("DELETE FROM auth_tokens WHERE token = ?", (token,))
+    keys = _token_keys(token)
+    if keys:
+        conn.execute("DELETE FROM auth_tokens WHERE token IN (?, ?)", keys)
         conn.commit()
 
 

@@ -39,7 +39,7 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(question=question):
                 answer = await self.core.ask_gyert("origin", question, spoken=True, emit=AsyncMock(), context=[])
                 self.assertIn("Gyert Etc.", answer)
-                self.assertIn("Elisei Zamotaev", answer)
+                self.assertIn("Ellis A. G. Zamotti", answer)
                 self.assertNotIn("user", answer)
         self.assertEqual(self.core.get_history("origin"), [])
 
