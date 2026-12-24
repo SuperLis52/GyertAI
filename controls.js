@@ -12,6 +12,12 @@ async function accountForm(path, fields = {}) {
     });
     if (token !== accToken) throw new Error('Аккаунт изменился');
     const data = await response.json();
+    if (token !== accToken) throw new Error('Аккаунт изменился');
+    if (response.status === 401 && token) {
+        accForget();
+        location.replace(location.pathname);
+        throw new Error('Войдите снова');
+    }
     if (!response.ok) throw new Error(data.detail || 'Ошибка сервера');
     return data;
 }
@@ -272,11 +278,9 @@ async function syncOnReturn() {
     refreshing = true;
     const chat = currentChat;
     try {
-        const {turns} = await accountForm('shared/history', {chat});
-        const latest = chatInner.querySelector('.row.ai:last-child')?.dataset.message;
+        const {revision} = await accountForm('shared/revision', {chat});
         if (sharedChatOpen && chat === currentChat && !textInput.value && !photo && !documentFile &&
-            (latest !== turns.at(-1)?.reply ||
-             chatInner.querySelectorAll('.row.ai[data-message]').length !== turns.length)) {
+            !isBusy && !isRecording && !document.hidden && revision !== chatRevision) {
             await openSharedChat(chat, document.getElementById('shared-chat-label').textContent);
         }
     } catch (error) { setVoiceStatus(error.message); }
@@ -284,6 +288,13 @@ async function syncOnReturn() {
 }
 document.addEventListener('visibilitychange', syncOnReturn);
 window.addEventListener('focus', syncOnReturn);
+window.addEventListener('online', syncOnReturn);
+window.addEventListener('storage', event => {
+    if ((event.key === 'gyert_token' || event.key === null) && localStorage.getItem('gyert_token') !== (accToken || null)) {
+        location.replace(location.pathname);
+    }
+});
+setInterval(syncOnReturn, 15000);
 
 async function resumeAccount() {
     if (!accToken || APP_MODE || location.search.includes('signin=')) return;

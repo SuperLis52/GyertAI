@@ -1,4 +1,7 @@
 import os
+import re
+import time
+from pathlib import Path
 import base64
 import json
 from fastapi.responses import RedirectResponse, StreamingResponse
@@ -6,11 +9,11 @@ import uuid
 import asyncio
 from fastapi import BackgroundTasks, FastAPI, UploadFile, File, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
+from web_boundary import WebBoundary, memory_key, web_identity
 from groq import RateLimitError
 from starlette.background import BackgroundTask
 from ai_core import (
-    ask_gyert, is_conference_command, CONFERENCE_SPEECH,
+    ask_gyert, is_conference_command,
     image_url,
     provider_image,
     analyze_transcript,
@@ -37,7 +40,22 @@ app.include_router(hosted_auth.router)
 from documents import router as document_router
 app.include_router(document_router)
 os.makedirs("temp_audio", exist_ok=True)
-app.mount("/audio", StaticFiles(directory="temp_audio"), name="audio")
+app.add_middleware(WebBoundary)
+
+
+def fresh_audio(path):
+    return path.is_file() and time.time() - path.stat().st_mtime < 3600
+
+
+@app.get("/audio/{filename}", include_in_schema=False)
+def completed_audio(filename: str):
+    if not re.fullmatch(r"(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.mp3", filename):
+        raise HTTPException(404)
+    path = Path("temp_audio") / filename
+    if not fresh_audio(path):
+        raise HTTPException(404)
+    return FileResponse(path, media_type="audio/mpeg")
+
 
 SUPPORT_URL = "/help"
 
@@ -865,6 +883,7 @@ HTML_TEMPLATE = """
     let photo = null;
     let temporaryChat = false;
     let currentChat = "";
+    let chatRevision = "";
     let sharedChatOpen = false;
     let documentFile = null;
     let pickerMode = 'photo';
@@ -1156,6 +1175,7 @@ HTML_TEMPLATE = """
             clearVisibleConversation();
             temporaryChat = false;
             currentChat = chat;
+            chatRevision = data.revision;
             sharedChatOpen = true;
             localStorage.setItem('gyert_current', chat);
             document.getElementById('shared-chat-label').textContent = title;
@@ -1532,6 +1552,7 @@ HTML_TEMPLATE = """
         }
         const fd = new FormData();
         fd.append('session_id', sessionId);
+        fd.append('token', accToken);
         setInputEnabled(false);
         const response = await fetch('/api/clear', { method: 'POST', body: fd }).catch(() => null);
         setInputEnabled(true);
@@ -2041,11 +2062,21 @@ HTML_TEMPLATE = """
     }
 
     function accForget() {
-        if (sharedChatOpen) {
-            sharedChatOpen = false;
-            document.getElementById('shared-chat-label').hidden = true;
-            clearVisibleConversation();
-        }
+        sharedChatOpen = false;
+        temporaryChat = false;
+        currentChat = '';
+        chatRevision = '';
+        document.getElementById('shared-chat-label').hidden = true;
+        clearVisibleConversation();
+        textInput.value = '';
+        documentFile = null;
+        list.replaceChildren();
+        editor.value = '';
+        revisions.length = 0;
+        versions.replaceChildren();
+        document.getElementById('undo-edit').onclick = null;
+        document.querySelectorAll('input[type="password"]').forEach(node => {node.value='';});
+        document.getElementById('r-code').value = '';
         localStorage.removeItem('gyert_current');
         for (const field of document.querySelectorAll('#profile input,#profile textarea')) field.value = '';
         accToken = '';
@@ -2069,6 +2100,7 @@ HTML_TEMPLATE = """
             password: document.getElementById('r-pass').value,
         });
         if (!data.ok) { accMsg(data.error, false); return; }
+        accForget();
         accToken = data.token;
         localStorage.setItem('gyert_token', accToken);
         await openSharedChat();
@@ -2082,6 +2114,7 @@ HTML_TEMPLATE = """
             password: document.getElementById('l-pass').value,
         });
         if (!data.ok) { accMsg(data.error, false); return; }
+        accForget();
         accToken = data.token;
         localStorage.setItem('gyert_token', accToken);
         await openSharedChat();
@@ -2109,7 +2142,7 @@ HTML_TEMPLATE = """
     async function accLogout() {
         await accPost('/api/account/logout', { token: accToken });
         accForget();
-        accMsg('Вы вышли из аккаунта.');
+        location.replace(location.pathname);
     }
 
     // --- Мини-приложение Telegram -----------------------------------------
@@ -2138,6 +2171,8 @@ HTML_TEMPLATE = """
             if (data.registered) {
                 accToken = data.token;
                 localStorage.setItem('gyert_token', accToken);
+                await loadAccount();
+                await openSharedChat();
             } else {
                 const field = document.getElementById('r-user');
                 if (field && data.username) field.value = data.username;
@@ -2254,8 +2289,8 @@ async def api_image_provider():
     return {"provider": "cloudflare-flux" if configured else "pollinations", "flux_configured": configured}
 
 @app.post("/api/clear")
-async def api_clear(session_id: str = Form("default")):
-    clear_history(session_id)
+async def api_clear(request: Request, session_id: str = Form("default"), token: str = Form("")):
+    clear_history(memory_key(web_identity(request, token), session_id))
     return {"status": "ok"}
 
 _shared_locks = WeakValueDictionary()
@@ -2299,7 +2334,24 @@ def preferences(token: str = Form(""), save: bool = Form(False), nickname: str =
 
 @app.post("/api/shared/history")
 async def api_shared_history(token: str = Form(""), chat: str = Form("")):
-    return {"turns": await asyncio.to_thread(shared_chat.history, chat_scope(token, chat))}
+    owner = shared_owner(token)
+    if not chat:
+        await asyncio.to_thread(shared_chat.ensure_default, owner)
+    turns = await asyncio.to_thread(shared_chat.history, chat_scope(token, chat))
+    return {"turns": turns, "revision": str(turns[-1]["seq"] if turns else 0)}
+
+
+@app.post("/api/shared/revision")
+def shared_revision(token: str = Form(""), chat: str = Form("")):
+    # Validate both identifiers in one read. No message bodies or other metadata.
+    owner = shared_owner(token)
+    row = accounts.conn.execute(
+        "SELECT c.scope, (SELECT max(seq) FROM shared_turns WHERE owner=c.scope) AS latest "
+        "FROM conversations c WHERE c.owner=? AND c.chat=?", (owner, chat),
+    ).fetchone()
+    if not row:
+        raise HTTPException(404, "Чат недоступен")
+    return {"revision": str(row["latest"] or 0)}
 
 
 @app.post("/api/shared/attachment")
@@ -2370,15 +2422,18 @@ async def stream_response(generate, left, voice, background_tasks):
 
 @app.post("/api/chat_text")
 async def api_chat_text(
-    background_tasks: BackgroundTasks,
+    request: Request, background_tasks: BackgroundTasks,
     temporary: bool = Form(False), recent: str = Form("[]"), stream: bool = Form(False), text: str = Form(...), session_id: str = Form("default"), token: str = Form(""),
     voice: str = Form("0"), defer_audio: str = Form("0"), style: str = Form("standard"),
     chat: str = Form(""), shared: bool = Form(False), attachment_text: str = Form(""), attachment_name: str = Form(""),
 ):
+    if temporary and shared:
+        raise HTTPException(400, "Выберите один режим чата.")
     owner = chat_scope(token, chat) if shared else None
     if len(attachment_text.encode("utf-8")) > 24 * 1024:
         return JSONResponse(status_code=413, content={"error": "Выберите текстовый файл до 24 КБ."})
-    identity = accounts.resolve_identity(accounts.username_by_token(token), session_id)
+    identity = web_identity(request, token)
+    session_id = memory_key(identity, session_id)
     allowed, left = accounts.consume_request(identity)
     if not allowed:
         return JSONResponse(status_code=429, content={"error": limit_message()})
@@ -2445,7 +2500,7 @@ async def api_chat_text(
         return JSONResponse(status_code=502, content={"error": "Ответ недоступен. Повторите попытку позже."})
 
 @app.post("/api/photo")
-async def api_photo(file: UploadFile = File(...), text: str = Form(""), mode: str = Form("photo"),
+async def api_photo(request: Request, file: UploadFile = File(...), text: str = Form(""), mode: str = Form("photo"),
                     token: str = Form(""), session_id: str = Form("default"), previous_hint: str = Form(""),
                     chat: str = Form(""), shared: bool = Form(False)):
     owner = chat_scope(token, chat) if shared else None
@@ -2458,7 +2513,8 @@ async def api_photo(file: UploadFile = File(...), text: str = Form(""), mode: st
         photo_url = await asyncio.to_thread(prepare_image, raw)
     except ValueError as error:
         return JSONResponse(status_code=400, content={"error": str(error)})
-    identity = accounts.resolve_identity(accounts.username_by_token(token), session_id)
+    identity = web_identity(request, token)
+    session_id = memory_key(identity, session_id)
     allowed, left = accounts.consume_request(identity)
     if not allowed:
         return JSONResponse(status_code=429, content={"error": limit_message()})
@@ -2480,13 +2536,14 @@ async def api_photo(file: UploadFile = File(...), text: str = Form(""), mode: st
 
 @app.post("/api/voice")
 async def api_voice(
-    background_tasks: BackgroundTasks,
+    request: Request, background_tasks: BackgroundTasks,
     file: UploadFile = File(...), session_id: str = Form("default"), token: str = Form(""),
     defer_audio: str = Form("0"), style: str = Form("standard"), mode: str = Form("chat"),
     timestamps: str = Form("0"), chat: str = Form(""), shared: bool = Form(False),
 ):
     owner = chat_scope(token, chat) if shared else None
-    identity = accounts.resolve_identity(accounts.username_by_token(token), session_id)
+    identity = web_identity(request, token)
+    session_id = memory_key(identity, session_id)
     allowed, left = accounts.consume_request(identity)
     if not allowed:
         return JSONResponse(status_code=429, content={"error": limit_message()})
@@ -2536,9 +2593,9 @@ async def api_voice(
 
 
 @app.post("/api/analyses/{operation}")
-async def api_analyses(operation: str, token: str = Form(""), session_id: str = Form("default"),
+async def api_analyses(request: Request, operation: str, token: str = Form(""), session_id: str = Form("default"),
                        id: str = Form(""), transcript: str = Form(""), action: str = Form("")):
-    identity = accounts.resolve_identity(accounts.username_by_token(token), session_id)
+    identity = web_identity(request, token)
     if operation in {"list", "delete"} or id:
         if not identity.startswith("user:"):
             return JSONResponse(status_code=401, content={"error": "Войдите в аккаунт для доступа к истории разборов."})
@@ -2565,14 +2622,6 @@ def schedule_voice_reply(background_tasks: BackgroundTasks, reply: str) -> str:
     audio_id = uuid.uuid4().hex
     with open(os.path.join("temp_audio", f"{audio_id}.pending"), "x"):
         pass
-    if reply == CONFERENCE_SPEECH:
-        from pathlib import Path
-        import shutil
-        recording = Path(__file__).with_name("assets") / "greeting.mp3"
-        if recording.exists():
-            shutil.copyfile(recording, os.path.join("temp_audio", f"{audio_id}.mp3"))
-            os.remove(os.path.join("temp_audio", f"{audio_id}.pending"))
-            return audio_id
     background_tasks.add_task(synthesize_voice_reply, audio_id, reply.split("\n\nИсточники\n")[0])
     return audio_id
 
@@ -2595,9 +2644,9 @@ async def stream_audio(audio_id: uuid.UUID):
     from pathlib import Path
     base = Path("temp_audio") / audio_id.hex
     pending, working, final = [base.with_suffix(ext) for ext in (".pending", ".working", ".mp3")]
-    if final.exists():
+    if fresh_audio(final):
         return FileResponse(final, media_type="audio/mpeg")
-    if not pending.exists():
+    if not fresh_audio(pending):
         raise HTTPException(404)
 
     async def frames():
@@ -2624,23 +2673,28 @@ async def stream_audio(audio_id: uuid.UUID):
 @app.get("/api/voice/audio/{audio_id}")
 async def voice_audio_status(audio_id: uuid.UUID):
     filename = audio_id.hex
-    if os.path.exists(os.path.join("temp_audio", f"{filename}.mp3")):
+    if fresh_audio(Path("temp_audio") / f"{filename}.mp3"):
         return {"audio_url": f"/audio/{filename}.mp3"}
-    if os.path.exists(os.path.join("temp_audio", f"{filename}.pending")):
+    if fresh_audio(Path("temp_audio") / f"{filename}.pending"):
         return JSONResponse(status_code=202, content={"status": "pending"})
     return JSONResponse(status_code=404, content={"error": "audio_unavailable"})
 
 @app.post("/api/esp32_audio")
-async def api_esp32(file: UploadFile = File(...)):
+async def api_esp32(request: Request, file: UploadFile = File(...)):
+    audio = await file.read(20 * 1024 * 1024 + 1)
+    if len(audio) > 20 * 1024 * 1024:
+        raise HTTPException(413)
+    if not accounts.consume_request(web_identity(request, ""))[0]:
+        raise HTTPException(429)
     temp_in = os.path.join("temp_audio", f"esp_{uuid.uuid4()}.wav")
     audio_out = os.path.join("temp_audio", f"esp_out_{uuid.uuid4()}.mp3")
     try:
         with open(temp_in, "wb") as f:
-            f.write(await file.read())
+            f.write(audio)
         text = await speech_to_text(temp_in)
         if not text.strip():
             return JSONResponse(status_code=400, content={"error": "Речь не распознана."})
-        reply = await ask_gyert("esp32_hardware_station", text)
+        reply = await ask_gyert("temporary_" + uuid.uuid4().hex, text, context=[])
         await text_to_speech(reply, audio_out)
         return FileResponse(audio_out, media_type="audio/mpeg", background=BackgroundTask(os.remove, audio_out))
     except Exception:

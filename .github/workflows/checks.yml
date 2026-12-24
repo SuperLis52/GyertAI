@@ -40,4 +40,4 @@ jobs:
         env:
           PGPASSWORD: local_ci_only
           GYERT_CI_POSTGRES: "1"
-        run: python -m unittest -v test_accounts
+        run: python -m unittest -v test_accounts test_sync

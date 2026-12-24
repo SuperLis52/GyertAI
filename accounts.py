@@ -488,21 +488,14 @@ def consume_request(identity: str):
     if identity.startswith("user:") and is_subscribed(identity.split(":", 1)[1]):
         return True, -1
 
-    day = _today()
     row = conn.execute(
-        "SELECT count FROM usage WHERE identity = ? AND day = ?", (identity, day)
-    ).fetchone()
-    used = row["count"] if row else 0
-    if used >= FREE_DAILY_LIMIT:
-        return False, 0
-
-    conn.execute(
         "INSERT INTO usage (identity, day, count) VALUES (?, ?, 1) "
-        "ON CONFLICT(identity, day) DO UPDATE SET count = usage.count + 1",
-        (identity, day),
-    )
+        "ON CONFLICT(identity, day) DO UPDATE SET count = usage.count + 1 "
+        "WHERE usage.count < ? RETURNING count",
+        (identity, _today(), FREE_DAILY_LIMIT),
+    ).fetchone()
     conn.commit()
-    return True, FREE_DAILY_LIMIT - used - 1
+    return (True, FREE_DAILY_LIMIT - row["count"]) if row else (False, 0)
 
 
 def account_state(username: str):

@@ -166,3 +166,9 @@ def preferences(owner, values=None):
         row = db.execute("SELECT nickname,avatar,style,theme,memory FROM preferences WHERE owner=?",
                          (owner,)).fetchone()
         return dict(row) if row else {}
+
+
+def ensure_default(owner):
+    with _database() as db:
+        db.execute("INSERT INTO conversations(owner,chat,scope,title) VALUES (?,?,?,?) "
+                   "ON CONFLICT(owner,chat) DO NOTHING", (owner, "", owner, "Общий диалог"))

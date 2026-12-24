@@ -29,7 +29,7 @@ class PublicPagesTests(unittest.TestCase):
         cls.enterClassContext(patch("dotenv.load_dotenv"))
         cls.enterClassContext(patch.dict(sys.modules))
         for module in ("web_app", "accounts", "storage", "ai_core", "audio_sources", "shared_chat",
-                       "voice_library", "image_study", "documents", "hosted_auth", "max_school"):
+                       "voice_library", "web_boundary", "image_study", "documents", "hosted_auth", "max_school"):
             sys.modules.pop(module, None)
 
         import web_app
@@ -37,14 +37,15 @@ class PublicPagesTests(unittest.TestCase):
 
         cls.addClassCleanup(ai_core.conn.close)
         cls.addClassCleanup(web_app.accounts.conn.close)
-        cls.client = cls.enterClassContext(TestClient(web_app.app))
+        cls.client = cls.enterClassContext(TestClient(web_app.app, base_url="https://testserver"))
         cls.app = web_app
 
     def page(self, path):
         response = self.client.get(path, follow_redirects=False)
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.headers["content-type"].startswith("text/html"))
-        self.assertNotIn("set-cookie", response.headers)
+        if path not in ("/", "/app"):
+            self.assertNotIn("set-cookie", response.headers)
         return response.text
 
     def test_help_and_health(self):

@@ -562,7 +562,8 @@ async def ask_gyert(session_id: str, user_text: str, style: str = "standard", *,
 
     # Preserve the stored conversation while limiting what is sent to external APIs.
     prior = history
-    history = [_system_message(session_id), *_model_context(prior)]
+    system = _system_message(session_id) if context is None else {"role": "system", "content": SYSTEM_PROMPT}
+    history = [system, *_model_context(prior)]
 
     if style in STYLE_PROMPTS:
         history[0]["content"] += "\n" + STYLE_PROMPTS[style]

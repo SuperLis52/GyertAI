@@ -94,7 +94,8 @@ class IdentityTests(unittest.IsolatedAsyncioTestCase):
         messages = self.core.stream_model.await_args.args[0]
         self.assertEqual([m["role"] for m in messages], ["system", "user", "assistant", "user"])
         self.assertNotIn("private-marker", str(messages))
-        self.assertIn("испанский", str(messages))
+        self.assertNotIn("испанский", str(messages))
+        self.assertIn("испанский", self.core._system_message("memory")["content"])
         self.assertIn("private-marker", str(context))
         self.assertEqual(len(self.core.get_facts("memory")), 2)
 
